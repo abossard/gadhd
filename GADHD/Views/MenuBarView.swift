@@ -20,6 +20,7 @@ private enum MenuBarFocusTarget: Hashable {
 
 struct MenuBarView: View {
     @Bindable var model: GADHDAppModel
+    private weak var presentation: MenuBarWindowController?
 
     @State private var activeSubView: MenuBarSubView
     @State private var showsFilters: Bool
@@ -36,9 +37,11 @@ struct MenuBarView: View {
         model: GADHDAppModel,
         initialDrawer: MenuBarSubView = .stream,
         initiallyExpandedFilters: Bool = false,
-        initiallyShowingQuickIdea: Bool = false
+        initiallyShowingQuickIdea: Bool = false,
+        presentation: MenuBarWindowController? = nil
     ) {
         self.model = model
+        self.presentation = presentation
         self._activeSubView = State(initialValue: initialDrawer)
         self._showsFilters = State(initialValue: initiallyExpandedFilters)
         self._showsQuickIdea = State(initialValue: initiallyShowingQuickIdea)
@@ -68,8 +71,18 @@ struct MenuBarView: View {
                 }
             }
         }
-        .frame(width: 640, height: 760)
+        .frame(minWidth: 600, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity)
         .background(GADHDTheme.windowSurface)
+        .overlay(alignment: .bottomTrailing) {
+            if presentation?.isWindowed == false {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 22, height: 22)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
         .preferredColorScheme(model.manifest.preferences.appearance.colorScheme)
         .task {
             model.sweepExpiredDefers()
@@ -318,6 +331,21 @@ struct MenuBarView: View {
                     .help("Refresh (⌘R)")
                     .accessibilityLabel("Refresh")
                     .accessibilityValue(model.isRefreshing ? "In progress" : "")
+                }
+
+                if let presentation, !presentation.isWindowed {
+                    Button { [weak presentation] in
+                        presentation?.openInWindow()
+                    } label: {
+                        Image(systemName: "macwindow")
+                            .gadhdButtonLabel(typeScale.buttonLabel, minWidth: 20)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    .gadhdButtonChrome()
+                    .help("Open in window")
+                    .accessibilityLabel("Open in window")
+                    .accessibilityIdentifier("gadhd-open-window")
                 }
 
                 Button {
@@ -1498,6 +1526,10 @@ struct MenuBarView: View {
     }
 
     private func openSettingsWindow() {
+        if let presentation {
+            presentation.showSettings()
+            return
+        }
         dismiss()
         NSApplication.shared.activate()
         openWindow(id: GADHDWindowID.settings)

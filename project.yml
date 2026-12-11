@@ -31,6 +31,8 @@ targets:
     scheme:
       testTargets:
         - GADHDTests
+        - name: GADHDUITests
+          parallelizable: false
 
   GADHDTests:
     type: bundle.unit-test
@@ -45,4 +47,17 @@ targets:
         GENERATE_INFOPLIST_FILE: "YES"
         TEST_HOST: "$(BUILT_PRODUCTS_DIR)/GADHD.app/Contents/MacOS/GADHD"
         BUNDLE_LOADER: "$(TEST_HOST)"
+
+  GADHDUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: GADHDUITests
+    dependencies:
+      - target: GADHD
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.abossard.GADHDUITests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: GADHD
 

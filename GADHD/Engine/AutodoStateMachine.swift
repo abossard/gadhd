@@ -309,7 +309,8 @@ enum AutodoStateMachine {
             lastMyActivityAt: seededMyAt,
             lastOtherActivityAt: seededOtherAt,
             lastOtherActorLogin: seededOtherActor,
-            needsBaselineHydration: isInitialBaseline && !remote.wasHydrated
+            needsBaselineHydration: isInitialBaseline && !remote.wasHydrated,
+            baselineActivityCutoffAt: isInitialBaseline ? remote.remoteUpdatedAt : nil
         )
 
         var seededEvents: [AutodoGraphEventRecord] = remote.activities.map { activity in
@@ -982,6 +983,7 @@ enum AutodoStateMachine {
         existing: WorkTask,
         knownExternalEventIDs: Set<String>,
         remote: RemoteWorkItem,
+        rolesAreComplete: Bool = true,
         at now: Date
     ) -> AutodoTransitionOutput {
         var working = existing
@@ -993,12 +995,14 @@ enum AutodoStateMachine {
         working.repositoryOwnerKind = remote.repositoryOwnerKind
         // The source queries page their results, so a role difference alone is not a status change.
         // Adapters report real status changes as `statusChanged` signals.
-        working.roles = remote.roles
+        working.roles = rolesAreComplete
+            ? remote.roles
+            : existing.roles + remote.roles.filter { !existing.roles.contains($0) }
         // Compare with the stored status before the overwrite. A draft flip or a new vote wakes a `Deferred` task.
         let reviewStatusPatch = reviewStatusChange(from: existing.reviewStatus, to: remote.reviewStatus)
         working.reviewStatus = remote.reviewStatus
         working.labels = remote.labels
-        working.people = remote.people
+        working.people = Array(Set(existing.people + remote.people)).sorted()
         working.issueType = remote.issueType
         working.parent = remote.parent
         working.headerFingerprint = remote.headerFingerprint
@@ -1016,6 +1020,7 @@ enum AutodoStateMachine {
         }
         // The first hydration of an item from a first baseline stores its old activity without a surge.
         let isBaselineHydration = existing.needsBaselineHydration && remote.wasHydrated
+        let baselineCutoff = existing.baselineActivityCutoffAt ?? existing.remoteUpdatedAt
         if isBaselineHydration {
             working.needsBaselineHydration = false
         }
@@ -1038,7 +1043,10 @@ enum AutodoStateMachine {
                 return lhs.externalEventID < rhs.externalEventID
             }
 
-        for activity in unseenActivities where !isBaselineHydration {
+        for activity in unseenActivities {
+            if isBaselineHydration && activity.occurredAt <= baselineCutoff {
+                continue
+            }
             if activity.actorKind == .viewer {
                 events.append(.remoteSelfActivity(activity))
             } else {
@@ -1077,7 +1085,7 @@ enum AutodoStateMachine {
             }
         }
         if isBaselineHydration {
-            for activity in unseenActivities {
+            for activity in unseenActivities where activity.occurredAt <= baselineCutoff {
                 draft.recordHistoricalActivity(activity)
             }
         }
@@ -1127,7 +1135,9 @@ enum AutodoStateMachine {
             else {
                 return nil
             }
-            if isInitialBaseline {
+            let isHistorical = existing.baselineActivityCutoffAt.map { activity.occurredAt <= $0 }
+                ?? (isInitialBaseline && activity.occurredAt <= existing.remoteUpdatedAt)
+            if isHistorical {
                 let quiet = recordQuietly(existing, activity, isSelf: activity.actorKind == .viewer)
                 return keepingChanges(of: quiet, from: existing)
             }
@@ -1136,6 +1146,11 @@ enum AutodoStateMachine {
         case .statusChanged(let taskID, let patch, let occurredAt):
             guard let existing, existing.id == taskID else {
                 return nil
+            }
+            let isHistorical = existing.baselineActivityCutoffAt.map { occurredAt <= $0 }
+                ?? (isInitialBaseline && occurredAt <= existing.remoteUpdatedAt)
+            if isHistorical && (patch.remoteState == nil || patch.remoteState == existing.remoteState) {
+                return keepingChanges(of: applyStatusQuietly(existing, patch), from: existing)
             }
             return keepingChanges(
                 of: transition(existing, on: .remoteStatusChange(patch, at: occurredAt)),
@@ -1214,7 +1229,8 @@ enum AutodoStateMachine {
             headerFingerprint: nil,
             lastMyActivityAt: item.roles.contains(.authored) ? item.createdAt : nil,
             lastOtherActivityAt: item.roles.contains(.authored) ? nil : item.remoteUpdatedAt,
-            lastOtherActorLogin: nil
+            lastOtherActorLogin: nil,
+            baselineActivityCutoffAt: isInitialBaseline ? item.remoteUpdatedAt : nil
         )
 
         var draft = TransitionDraft(task)

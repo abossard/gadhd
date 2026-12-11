@@ -11,8 +11,10 @@
 		0AD08C44CC4C686D78F553AC /* AzureDevOpsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E01ECA4DD194783E212A59 /* AzureDevOpsTests.swift */; };
 		12D810AC6B50F14C6274190E /* GitHubClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03CEA2D87AF5068915624A13 /* GitHubClient.swift */; };
 		1A34F0DAB3E8808ADE05447A /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = E3CCDBBBC27D9EE5E0DECC73 /* libsqlite3.tbd */; };
+		201506D815C036CAEF9B246B /* MenuBarWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3E49718099FEE58FB6C50F2 /* MenuBarWindowController.swift */; };
 		225628E15D7F01824EB56826 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 3E9514AB4A55DEB3F85372E3 /* PrivacyInfo.xcprivacy */; };
 		2B4A3A40E03229F91EE4A51F /* AutodoStateMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2190214184135AA4C7078FB2 /* AutodoStateMachine.swift */; };
+		3B0B3273BB9B6CB899A92B9A /* MenuBarWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 600AF35817932BF08BA37D7B /* MenuBarWindowTests.swift */; };
 		3FAEFB23EEA8EA9E7CB5F3B9 /* SQLiteGraphStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 962E95A1041E65725C1FF8DD /* SQLiteGraphStore.swift */; };
 		42F7701DBC5B91BBE2E311F5 /* AppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7388DDC47F91E014AAFF0D8D /* AppModelTests.swift */; };
 		4E9A915C480514C83EAE4EEA /* GitHubCLIAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2D157313EBE7F639BE7D15 /* GitHubCLIAccount.swift */; };
@@ -47,6 +49,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		20A5B60963E0C21CB3871CB6 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BCEA5B43333718361A80707B /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 5FFE0DC2504E6FAD2FFC34FF;
+			remoteInfo = GADHD;
+		};
 		64711C5D52CF51C1897BBBA4 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = BCEA5B43333718361A80707B /* Project object */;
@@ -72,6 +81,7 @@
 		441E6945FDBF6C73688BC6B2 /* GADHD.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GADHD.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		4A41396954B1BAF0E3C0157E /* HTTPTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTTPTransport.swift; sourceTree = "<group>"; };
 		54C97BC150947EF620FED802 /* AzureDevOpsClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AzureDevOpsClient.swift; sourceTree = "<group>"; };
+		600AF35817932BF08BA37D7B /* MenuBarWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarWindowTests.swift; sourceTree = "<group>"; };
 		64B607266FC561B73FD56B91 /* GADHD.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = GADHD.entitlements; sourceTree = "<group>"; };
 		64ECB1AF4EFC099754080C8D /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
 		7388DDC47F91E014AAFF0D8D /* AppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTests.swift; sourceTree = "<group>"; };
@@ -93,6 +103,8 @@
 		D214C5A5BEE61BB15CE83234 /* WorkSourceAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkSourceAdapter.swift; sourceTree = "<group>"; };
 		D8E032B20597509E276634F8 /* UndoHistoryEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UndoHistoryEngine.swift; sourceTree = "<group>"; };
 		E3CCDBBBC27D9EE5E0DECC73 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
+		E3E49718099FEE58FB6C50F2 /* MenuBarWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarWindowController.swift; sourceTree = "<group>"; };
+		E9047DA76E4B3407D7A17D55 /* GADHDUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GADHDUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		EB2D157313EBE7F639BE7D15 /* GitHubCLIAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubCLIAccount.swift; sourceTree = "<group>"; };
 		ED863A7537E8EB3097C5EBA8 /* DomainModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainModels.swift; sourceTree = "<group>"; };
 		EF57C625D1E13917D8352C64 /* AccountSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccountSession.swift; sourceTree = "<group>"; };
@@ -165,6 +177,7 @@
 			children = (
 				441E6945FDBF6C73688BC6B2 /* GADHD.app */,
 				390CA24A4D021D5700B7C37D /* GADHDTests.xctest */,
+				E9047DA76E4B3407D7A17D55 /* GADHDUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -187,6 +200,14 @@
 			path = Resources;
 			sourceTree = "<group>";
 		};
+		4753E56523145F6A5A4F0151 /* GADHDUITests */ = {
+			isa = PBXGroup;
+			children = (
+				600AF35817932BF08BA37D7B /* MenuBarWindowTests.swift */,
+			);
+			path = GADHDUITests;
+			sourceTree = "<group>";
+		};
 		4B64607151EFDAFDE661DF44 /* AzureDevOps */ = {
 			isa = PBXGroup;
 			children = (
@@ -202,6 +223,7 @@
 			children = (
 				CB9299D1E1EA057D688FCB53 /* GADHDApp.swift */,
 				B177087E39C49B7F17B0FA75 /* GADHDAppModel.swift */,
+				E3E49718099FEE58FB6C50F2 /* MenuBarWindowController.swift */,
 				9FEA99C608FE7086FADABC4C /* WorkspaceLauncher.swift */,
 			);
 			path = App;
@@ -257,6 +279,7 @@
 			children = (
 				71FC8FECA87579C157FC44FC /* GADHD */,
 				093FD1760602C0F9EB56C9CD /* GADHDTests */,
+				4753E56523145F6A5A4F0151 /* GADHDUITests */,
 				7CD87725C31BD1B1C92BF943 /* Frameworks */,
 				2F9B70800169083F94007538 /* Products */,
 			);
@@ -292,6 +315,24 @@
 			productReference = 390CA24A4D021D5700B7C37D /* GADHDTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		39DF997EFC5FB3A6150DECEF /* GADHDUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 95343193CA28602FCD401B10 /* Build configuration list for PBXNativeTarget "GADHDUITests" */;
+			buildPhases = (
+				98CC44AECDA703661DF3EDDF /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				C97D218C94FD69B8A9C283F4 /* PBXTargetDependency */,
+			);
+			name = GADHDUITests;
+			packageProductDependencies = (
+			);
+			productName = GADHDUITests;
+			productReference = E9047DA76E4B3407D7A17D55 /* GADHDUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		5FFE0DC2504E6FAD2FFC34FF /* GADHD */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = CA50E4D10F33C209C9B0E0B8 /* Build configuration list for PBXNativeTarget "GADHD" */;
@@ -320,6 +361,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
+					39DF997EFC5FB3A6150DECEF = {
+						TestTargetID = 5FFE0DC2504E6FAD2FFC34FF;
+					};
 					5FFE0DC2504E6FAD2FFC34FF = {
 						ProvisioningStyle = Automatic;
 					};
@@ -341,6 +385,7 @@
 			targets = (
 				5FFE0DC2504E6FAD2FFC34FF /* GADHD */,
 				38E90CEC93FFCBB315A90758 /* GADHDTests */,
+				39DF997EFC5FB3A6150DECEF /* GADHDUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -379,6 +424,7 @@
 				F6A181A09C783D0063447EB5 /* LocalEventAPIServer.swift in Sources */,
 				F68412CAACAAACADA1F07671 /* ManifestStore.swift in Sources */,
 				4F9F8618B1BCC8E64B31DD08 /* MenuBarView.swift in Sources */,
+				201506D815C036CAEF9B246B /* MenuBarWindowController.swift in Sources */,
 				D53618B3EB0B0D66A233F5D8 /* ProcessRunner.swift in Sources */,
 				53E7F156A22ED824A80929A9 /* QueuePresentation.swift in Sources */,
 				3FAEFB23EEA8EA9E7CB5F3B9 /* SQLiteGraphStore.swift in Sources */,
@@ -386,6 +432,14 @@
 				C6B14B311389C02EEDB407D4 /* UndoHistoryEngine.swift in Sources */,
 				B8B31FA7300BF44D1EA9FE21 /* WorkSourceAdapter.swift in Sources */,
 				CC7DC0D50FC1EF60EA1E161B /* WorkspaceLauncher.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		98CC44AECDA703661DF3EDDF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3B0B3273BB9B6CB899A92B9A /* MenuBarWindowTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -414,6 +468,11 @@
 			target = 5FFE0DC2504E6FAD2FFC34FF /* GADHD */;
 			targetProxy = 64711C5D52CF51C1897BBBA4 /* PBXContainerItemProxy */;
 		};
+		C97D218C94FD69B8A9C283F4 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 5FFE0DC2504E6FAD2FFC34FF /* GADHD */;
+			targetProxy = 20A5B60963E0C21CB3871CB6 /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
@@ -431,6 +490,40 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.abossard.GADHDTests;
 				SDKROOT = macosx;
 				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/GADHD.app/Contents/MacOS/GADHD";
+			};
+			name = Release;
+		};
+		1872218CF6421EEB8D506F84 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.abossard.GADHDUITests;
+				SDKROOT = macosx;
+				TEST_TARGET_NAME = GADHD;
+			};
+			name = Debug;
+		};
+		1BFC03C53EBF24DDD55A12F0 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				COMBINE_HIDPI_IMAGES = YES;
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.abossard.GADHDUITests;
+				SDKROOT = macosx;
+				TEST_TARGET_NAME = GADHD;
 			};
 			name = Release;
 		};
@@ -625,6 +718,15 @@
 			buildConfigurations = (
 				227E5478272008FF9B530FEF /* Debug */,
 				3360EE4F21B6BC698204502C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		95343193CA28602FCD401B10 /* Build configuration list for PBXNativeTarget "GADHDUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1872218CF6421EEB8D506F84 /* Debug */,
+				1BFC03C53EBF24DDD55A12F0 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;

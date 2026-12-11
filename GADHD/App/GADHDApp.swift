@@ -7,32 +7,44 @@ enum GADHDWindowID {
 
 @main
 struct GADHDApp: App {
-    @State private var model = GADHDAppModel.live()
+    @NSApplicationDelegateAdaptor(GADHDAppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
-        MenuBarExtra {
-            MenuBarView(model: model)
-        } label: {
-            Image(systemName: model.menuBarSymbol)
-                .accessibilityLabel(model.menuBarAccessibilityLabel)
-        }
-        .menuBarExtraStyle(.window)
-
         Window("GADHD Settings", id: GADHDWindowID.settings) {
-            SettingsView(model: model)
+            SettingsView(model: appDelegate.model)
         }
+        .defaultLaunchBehavior(.suppressed)
         .windowResizability(.contentSize)
         .restorationBehavior(.disabled)
+        .onChange(of: scenePhase, initial: true) {
+            appDelegate.presentation.openSettings = {
+                openWindow(id: GADHDWindowID.settings)
+            }
+        }
         .commands {
             CommandGroup(replacing: .appSettings) {
                 Button("Settings…") {
-                    NSApplication.shared.activate()
-                    openWindow(id: GADHDWindowID.settings)
+                    appDelegate.presentation.showSettings()
                 }
                 .keyboardShortcut(",", modifiers: .command)
             }
         }
+    }
+}
+
+@MainActor
+final class GADHDAppDelegate: NSObject, NSApplicationDelegate {
+    let model = GADHDAppModel.live()
+    lazy var presentation = MenuBarWindowController(model: model)
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        _ = presentation
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        false
     }
 }
 

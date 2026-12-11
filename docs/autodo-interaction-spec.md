@@ -286,7 +286,18 @@ protocol WorkSourceAdapter: Sendable {
 
 ### How adapters connect with zero core changes
 
-`SourceIngestor` maps the four `SourceSignal` cases directly to `AutodoStateMachine` events.
+`GADHDAppModel` polls configured adapters and maps the four `SourceSignal` cases to `AutodoStateMachine` events.
+- The runtime commits each completed source without waiting for other sources.
+- Each source has separate errors, freshness, and baseline state.
+- Batch validation rejects tasks that belong to another source.
+- Only a complete open snapshot removes missing tasks.
+- Initial imports store a cutoff for historical activity.
+- A later human comment still raises attention during delayed hydration.
+- Push integrations continue through the local API.
+- The runtime does not subscribe to `signalStream()`.
+
+Signal handling:
+
 - `upsertItem` seeds new items or updates existing metadata without disturbing local state.
 - `humanActivity` routes through `knownExternalEventIDs` to `RemoteHumanActivity` (or viewer self-activity). The engine prefixes the event ID with `sourceID` (`SourceSignal.scopedEventID(sourceID:rawEventID:)`), so two sources never share an event ID.
 - `statusChanged` dispatches `RemoteStatusChange`, which wakes `Deferred` items and stays silent on `Forgotten` items.
@@ -296,9 +307,9 @@ The core engine, the store in SQLite, and the three action buttons never inspect
 
 | Adapter | Status | Trigger mode | Signals emitted |
 |---|---|---|---|
-| `GitHubSourceAdapter` | Current (wraps `GitHubClient`) | Poll (Phase 1 discovery + Phase 2 hydration) | `upsertItem`, `humanActivity`, `statusChanged`, `closedUpstream` |
-| `AzureDevOpsSourceAdapter` | Current (wraps `AzureDevOpsClient` per org) | Poll | `upsertItem`, `humanActivity`, `statusChanged`, `closedUpstream` |
-| `LocalIdeasAdapter` | Current (`⌘N` quick capture) | Push (in-app) | `upsertItem` |
+| `GitHubClient` | Current specialized path | Poll (Phase 1 discovery + Phase 2 hydration) | Provider snapshots |
+| `AzureDevOpsClient` | Current specialized path per org | Poll | Provider snapshots |
+| `createLocalIdea` | Current (`⌘N` quick capture) | In-app action | Local state transition |
 | `MailSourceAdapter` | Future plug-in | Poll (Graph API or IMAP/JMAP) | `upsertItem`, `humanActivity`, `statusChanged` |
 | `LocalFilesSourceAdapter` | Future plug-in | Push (`FSEvents` on user-selected folders) | `upsertItem`, `statusChanged`, `closedUpstream` |
 | `NotificationBridgeAdapter` | Future plug-in | Push (Apple Shortcut, CLI hook, or local webhook) | `upsertItem`, `humanActivity` |

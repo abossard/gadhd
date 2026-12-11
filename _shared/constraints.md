@@ -11,4 +11,5 @@
 - Keep user-facing text within ASD-STE100 limits.
 - Do not claim to diagnose, treat, or improve ADHD.
 - Do not stage or commit repository changes.
+- Work on `main` only. Do not create branches or worktrees.
 

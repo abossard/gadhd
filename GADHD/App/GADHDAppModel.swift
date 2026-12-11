@@ -16,6 +16,7 @@ final class GADHDAppModel {
     private let githubSession: any AccountSessionManaging
     private let githubClient: any GitHubClientProtocol
     private let adoSession: any AzureDevOpsSessionManaging
+    private let sourceAdapters: [any WorkSourceAdapter]
     private let deferDelayProvider: any DeferDelayProviding
     private let workspaceLauncher: any WorkspaceLaunching
     private let launchConfig: LaunchConfiguration
@@ -66,6 +67,8 @@ final class GADHDAppModel {
     private(set) var actionError: String?
     private(set) var githubError: String?
     private(set) var adoOrgErrors: [String: String] = [:]
+    private(set) var adapterErrors: [String: String] = [:]
+    private(set) var adapterLastSyncAt: [String: Date] = [:]
     private(set) var requiresStateReset = false
     private(set) var clockNow = Date()
     private(set) var undoHistory = UndoHistoryEngine(capacity: 100)
@@ -89,13 +92,15 @@ final class GADHDAppModel {
         deferDelayProvider: any DeferDelayProviding = BoundedRandomDeferDelayProvider(),
         workspaceLauncher: any WorkspaceLaunching = MacWorkspaceLauncher(),
         launchConfig: LaunchConfiguration = LaunchConfiguration(),
-        initialGraphStoreWarning: String? = nil
+        initialGraphStoreWarning: String? = nil,
+        sourceAdapters: [any WorkSourceAdapter] = []
     ) {
         self.manifestStore = manifestStore
         self.graphStore = graphStore
         self.githubSession = accountSession
         self.githubClient = githubClient
         self.adoSession = adoSession
+        self.sourceAdapters = sourceAdapters
         self.deferDelayProvider = deferDelayProvider
         self.workspaceLauncher = workspaceLauncher
         self.launchConfig = launchConfig
@@ -185,7 +190,7 @@ final class GADHDAppModel {
     }
 
     var hasConnectedRemoteSource: Bool {
-        manifest.githubAccount != nil || !manifest.adoOrganizations.isEmpty
+        manifest.githubAccount != nil || !manifest.adoOrganizations.isEmpty || !sourceAdapters.isEmpty
     }
 
     var hasAnyContentOrSource: Bool {
@@ -202,6 +207,12 @@ final class GADHDAppModel {
             if let message = adoOrgErrors[org.id] {
                 banners.append((id: "ado:\(org.id)", label: "ADO (\(org.organization))", message: message))
             }
+            for adapter in sourceAdapters {
+                let descriptor = adapter.descriptor
+                if let message = adapterErrors[descriptor.sourceID] {
+                    banners.append((id: "adapter:\(descriptor.sourceID)", label: descriptor.displayName, message: message))
+                }
+            }
         }
         return banners
     }
@@ -214,6 +225,7 @@ final class GADHDAppModel {
         var timestamps: [Date] = []
         if let gh = manifest.githubLastSyncAt { timestamps.append(gh) }
         timestamps.append(contentsOf: manifest.adoOrgLastSyncAt.values)
+        timestamps.append(contentsOf: adapterLastSyncAt.values)
         return timestamps.max()
     }
 
@@ -531,15 +543,40 @@ final class GADHDAppModel {
     /// The store saves the signals first. Memory changes only after the save, so a failed save leaves memory as it was.
     /// Throws when the store cannot read the event IDs or cannot save.
     func ingestExternalSignals(_ signals: [SourceSignal], at now: Date = Date()) async throws -> LocalAPIIngestResult {
+        try await ingestSignals(signals, snapshot: nil, at: now)
+    }
+
+    private struct AdapterSnapshot {
+        let descriptor: SourceDescriptor
+        let batch: SourceSyncBatch
+        let refreshGeneration: Int
+    }
+
+    private func ingestSignals(
+        _ signals: [SourceSignal],
+        snapshot: AdapterSnapshot?,
+        at now: Date
+    ) async throws -> LocalAPIIngestResult {
         await awaitInitialLoad()
-        guard !signals.isEmpty else { return LocalAPIIngestResult(ingestedCount: 0, taskIDs: []) }
+        guard !signals.isEmpty || snapshot != nil else {
+            return LocalAPIIngestResult(ingestedCount: 0, taskIDs: [])
+        }
 
         return try await runSerializedMutation { () async throws -> LocalAPIIngestResult in
             // Earlier writes land first, so the stored event IDs are complete.
             await writeChain?.value
+            if let snapshot {
+                guard refreshGeneration == snapshot.refreshGeneration, !Task.isCancelled else {
+                    throw CancellationError()
+                }
+                try validateAdapterSnapshot(snapshot)
+            }
+            let scopeKey = snapshot.map { "adapter:\($0.descriptor.sourceID.lowercased())" }
+            let isInitialBaseline = scopeKey.map { !manifest.baselineSeededScopes.contains($0) } ?? false
 
             // The unique event key is per provider, so each provider keeps its own known set.
-            let providers = Set(signals.compactMap { signal in tasks.first { $0.id == signal.targetTaskID }?.source } + [.external])
+            let providers = Set(
+                signals.compactMap { signal in tasks.first { $0.id == signal.targetTaskID }?.source } + [.external])
             var knownEventIDs: [WorkSource: Set<String>] = [:]
             do {
                 for provider in providers {
@@ -549,30 +586,62 @@ final class GADHDAppModel {
                 graphStoreError = error.localizedDescription
                 throw error
             }
+            if let snapshot, refreshGeneration != snapshot.refreshGeneration {
+                throw CancellationError()
+            }
 
             // No await below until the save starts, so the outputs come from the live tasks.
+            let originals = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             var currentByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             var outputs: [AutodoTransitionOutput] = []
             var affectedIDs: [String] = []
-            for signal in signals {
+            let orderedSignals =
+                snapshot == nil
+                ? signals
+                : signals.filter {
+                    if case .upsertItem = $0 { return true }
+                    return false
+                }
+                    + signals.filter {
+                        if case .upsertItem = $0 { return false }
+                        return true
+                    }
+            for signal in orderedSignals {
                 let existing = currentByID[signal.targetTaskID]
-                guard let output = AutodoStateMachine.ingestSignal(
-                    signal,
-                    existing: existing,
-                    knownExternalEventIDs: knownEventIDs[existing?.source ?? .external] ?? [],
-                    isInitialBaseline: false,
-                    at: now
-                ) else {
+                guard
+                    let output = AutodoStateMachine.ingestSignal(
+                        signal,
+                        existing: existing,
+                        knownExternalEventIDs: knownEventIDs[existing?.source ?? .external] ?? [],
+                        isInitialBaseline: isInitialBaseline,
+                        at: now
+                    )
+                else {
                     continue
                 }
                 outputs.append(output)
                 currentByID[output.task.id] = output.task
-                knownEventIDs[output.task.source, default: []].formUnion(output.graphEvents.compactMap(\.externalEventID))
+                knownEventIDs[output.task.source, default: []].formUnion(
+                    output.graphEvents.compactMap(\.externalEventID))
                 if !affectedIDs.contains(output.task.id) {
                     affectedIDs.append(output.task.id)
                 }
             }
-            guard !outputs.isEmpty else { return LocalAPIIngestResult(ingestedCount: 0, taskIDs: []) }
+            if let snapshot, snapshot.batch.isCompleteOpenSnapshot {
+                for existing in currentByID.values
+                where existing.source == .external
+                    && existing.sourceID.caseInsensitiveCompare(snapshot.descriptor.sourceID) == .orderedSame
+                    && existing.remoteState == .open && existing.lifecycle != .done
+                    && !snapshot.batch.openCanonicalIDs.contains(existing.id)
+                {
+                    if case .success(let output) = AutodoStateMachine.transition(
+                        existing, on: .remoteOutOfScope(at: now))
+                    {
+                        outputs.append(output)
+                        affectedIDs.append(existing.id)
+                    }
+                }
+            }
 
             let outputsToSave = outputs
             let (_, locallyMutatedTaskIDs) = try await trackingLocalMutations {
@@ -588,14 +657,57 @@ final class GADHDAppModel {
                 manifest.pinnedItemIDs.removeAll { closedIDs.contains($0) }
                 persistManifest()
             }
-            mergeSavedTransitions(outputs, locallyMutatedTaskIDs: locallyMutatedTaskIDs)
+            mergeSavedTransitions(outputs, locallyMutatedTaskIDs: locallyMutatedTaskIDs, originals: originals)
+            if let snapshot, let scopeKey, snapshot.batch.isCompleteOpenSnapshot,
+                refreshGeneration == snapshot.refreshGeneration
+            {
+                manifest.baselineSeededScopes.insert(scopeKey)
+                persistManifest()
+            }
             if !canEnterFocusOnly { focusOnlyMode = false }
-            reconcilePresentation(cause: .localAction)
+            reconcilePresentation(cause: snapshot == nil ? .localAction : .backgroundSync)
             syncActingTicker()
             if let summary = try? await graphStore.todayWorkSummary(now: Date()) {
                 todaySummary = summary
             }
             return LocalAPIIngestResult(ingestedCount: outputs.count, taskIDs: affectedIDs)
+        }
+    }
+
+    private func validateAdapterSnapshot(_ snapshot: AdapterSnapshot) throws {
+        let sourceID = snapshot.descriptor.sourceID
+        guard !sourceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            !sourceID.contains("::")
+        else {
+            throw SourceAdapterError.invalidBatch(sourceID)
+        }
+        let existingByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        var ownedIDs = Set(
+            tasks.filter {
+                $0.source == .external && $0.sourceID.caseInsensitiveCompare(sourceID) == .orderedSame
+            }.map(\.id))
+        for signal in snapshot.batch.signals {
+            if case .upsertItem(let item) = signal {
+                guard item.sourceID.caseInsensitiveCompare(sourceID) == .orderedSame,
+                    existingByID[item.canonicalID] == nil || ownedIDs.contains(item.canonicalID)
+                else {
+                    throw SourceAdapterError.invalidBatch(sourceID)
+                }
+                ownedIDs.insert(item.canonicalID)
+            }
+        }
+        guard snapshot.batch.openCanonicalIDs.isSubset(of: ownedIDs) else {
+            throw SourceAdapterError.invalidBatch(sourceID)
+        }
+        for signal in snapshot.batch.signals {
+            guard ownedIDs.contains(signal.targetTaskID) else {
+                throw SourceAdapterError.invalidBatch(sourceID)
+            }
+            if case .humanActivity(_, let producer, _) = signal,
+                producer.caseInsensitiveCompare(sourceID) != .orderedSame
+            {
+                throw SourceAdapterError.invalidBatch(sourceID)
+            }
         }
     }
 
@@ -1190,7 +1302,12 @@ final class GADHDAppModel {
             guard let last = manifest.adoOrgLastSyncAt[org.id] else { return true }
             return now.timeIntervalSince(last) >= maxAge
         }
-        if githubStale || anyADOStale {
+        let anyAdapterStale = sourceAdapters.contains {
+            let sourceID = $0.descriptor.sourceID
+            return adapterErrors[sourceID] != nil
+                || adapterLastSyncAt[sourceID].map { now.timeIntervalSince($0) >= maxAge } ?? true
+        }
+        if githubStale || anyADOStale || anyAdapterStale {
             refresh(userInitiated: false)
         }
     }
@@ -1223,116 +1340,180 @@ final class GADHDAppModel {
 
             // Pass ONLY the dedicated hydration watermark (DP3), never `remoteUpdatedAt`!
             let knownGitHubHydratedAt: [String: Date] = Dictionary(
-                uniqueKeysWithValues: tasks
+                uniqueKeysWithValues:
+                    tasks
                     .filter { $0.source == .github }
                     .compactMap { task in
                         task.hydratedRemoteUpdatedAt.map { (task.id, $0) }
                     }
             )
 
-            async let ghOutcome = fetchGitHubOutcome(
-                account: ghAccount,
-                includeClosedArchive: syncClosedArchive,
-                knownHydratedAtByID: knownGitHubHydratedAt
-            )
-            async let adoOutcomes = fetchPerOrgADOOutcomes(
-                organizations: adoOrgs,
-                includeClosedArchive: syncClosedArchive
-            )
-
-            let ghResult = await ghOutcome
-            let adoResults = await adoOutcomes
-
-            guard !Task.isCancelled, refreshGeneration == currentRefreshGen else { return }
-
-            let now = Date()
             var succeededAny = false
             var firstErrorMessage: String?
 
-            // 1. Reconcile GitHub independently with strict post-await generation check
-            if let ghResult, let ghAccount,
-               githubGeneration == ghGen,
-               manifest.githubAccount?.id == ghAccount.id {
-                switch ghResult {
-                case .success(let payload):
-                    if let refreshedAccount = payload.refreshedAccount {
-                        manifest.githubAccount = refreshedAccount
-                    }
-                    let scopeKey = AppManifest.githubBaselineScope(accountID: ghAccount.id)
-                    let isInitialBaseline = !manifest.baselineSeededScopes.contains(scopeKey)
-                    let persisted = await reconcileRemoteBatch(
-                        provider: .github,
-                        organizationFilter: nil,
-                        openBatch: payload.openBatch,
-                        closedArchiveItems: payload.closedArchiveItems,
-                        isInitialBaseline: isInitialBaseline,
-                        expectedGeneration: { [weak self] in
-                            self?.githubGeneration == ghGen && self?.manifest.githubAccount?.id == ghAccount.id
-                        },
-                        at: now
-                    )
-                    if persisted && githubGeneration == ghGen && manifest.githubAccount?.id == ghAccount.id {
-                        succeededAny = true
-                        githubError = nil
-                        manifest.githubLastSyncAt = now
-                        manifest.baselineSeededScopes.insert(scopeKey)
-                        if syncClosedArchive { closedArchiveLoadedForScope.insert(scopeKey) }
-                    }
-                case .failure(let error):
-                    if !(error is CancellationError) {
-                        Self.logger.error("GitHub sync failed: \(error.localizedDescription, privacy: .public)")
-                        githubError = error.localizedDescription
-                        firstErrorMessage = firstErrorMessage ?? error.localizedDescription
+            await withTaskGroup(of: SourceRefreshOutcome.self) { group in
+                if ghAccount != nil {
+                    group.addTask {
+                        .github(
+                            await self.fetchGitHubOutcome(
+                                account: ghAccount,
+                                includeClosedArchive: syncClosedArchive,
+                                knownHydratedAtByID: knownGitHubHydratedAt
+                            ))
                     }
                 }
-            }
-
-            // 2. Reconcile EACH Azure DevOps organization independently (Fix §3.3!)
-            for (orgConfig, outcome) in adoResults {
-                let expectedGen = orgGens[orgConfig.id, default: 0]
-                guard adoOrgGenerations[orgConfig.id, default: 0] == expectedGen,
-                      manifest.adoOrganizations.contains(where: { $0.id == orgConfig.id })
-                else {
-                    continue
+                for org in adoOrgs {
+                    group.addTask {
+                        .ado(
+                            org,
+                            await self.fetchADOOutcome(
+                                organization: org,
+                                includeClosedArchive: syncClosedArchive
+                            ))
+                    }
+                }
+                for adapter in sourceAdapters {
+                    group.addTask {
+                        .adapter(adapter.descriptor, await self.fetchAdapterOutcome(adapter))
+                    }
                 }
 
-                switch outcome {
-                case .success(let payload):
-                    if let idx = manifest.adoOrganizations.firstIndex(where: { $0.id == payload.updatedConfig.id }) {
-                        manifest.adoOrganizations[idx] = payload.updatedConfig
+                for await outcome in group {
+                    guard !Task.isCancelled, refreshGeneration == currentRefreshGen else {
+                        group.cancelAll()
+                        break
                     }
-                    let scopeKey = AppManifest.adoBaselineScope(organizationID: orgConfig.id)
-                    let isInitialBaseline = !manifest.baselineSeededScopes.contains(scopeKey)
-                    let persisted = await reconcileRemoteBatch(
-                        provider: .azureDevOps,
-                        organizationFilter: orgConfig.organization,
-                        openBatch: payload.openBatch,
-                        closedArchiveItems: payload.closedArchiveItems,
-                        isInitialBaseline: isInitialBaseline,
-                        expectedGeneration: { [weak self] in
-                            self?.adoOrgGenerations[orgConfig.id, default: 0] == expectedGen
-                                && self?.manifest.adoOrganizations.contains(where: { $0.id == orgConfig.id }) == true
-                        },
-                        at: now
-                    )
-                    if persisted && adoOrgGenerations[orgConfig.id, default: 0] == expectedGen {
-                        succeededAny = true
-                        adoOrgErrors[orgConfig.id] = nil
-                        manifest.adoOrgLastSyncAt[orgConfig.id] = now
-                        manifest.baselineSeededScopes.insert(scopeKey)
-                        if syncClosedArchive { closedArchiveLoadedForScope.insert(scopeKey) }
+                    let now = Date()
+                    switch outcome {
+                    case .github(let ghResult):
+                        if let ghResult, let ghAccount,
+                            githubGeneration == ghGen,
+                            manifest.githubAccount?.id == ghAccount.id
+                        {
+                            switch ghResult {
+                            case .success(let payload):
+                                if let refreshedAccount = payload.refreshedAccount {
+                                    manifest.githubAccount = refreshedAccount
+                                }
+                                let scopeKey = AppManifest.githubBaselineScope(accountID: ghAccount.id)
+                                let isInitialBaseline = !manifest.baselineSeededScopes.contains(scopeKey)
+                                let persisted = await reconcileRemoteBatch(
+                                    provider: .github,
+                                    organizationFilter: nil,
+                                    openBatch: payload.openBatch,
+                                    closedArchiveItems: payload.closedArchiveItems,
+                                    isInitialBaseline: isInitialBaseline,
+                                    expectedGeneration: { [weak self] in
+                                        self?.githubGeneration == ghGen
+                                            && self?.manifest.githubAccount?.id == ghAccount.id
+                                    },
+                                    at: now
+                                )
+                                if persisted && githubGeneration == ghGen && manifest.githubAccount?.id == ghAccount.id
+                                {
+                                    succeededAny = true
+                                    githubError = nil
+                                    manifest.githubLastSyncAt = now
+                                    manifest.baselineSeededScopes.insert(scopeKey)
+                                    if syncClosedArchive { closedArchiveLoadedForScope.insert(scopeKey) }
+                                }
+                            case .failure(let error):
+                                if !(error is CancellationError) {
+                                    Self.logger.error(
+                                        "GitHub sync failed: \(error.localizedDescription, privacy: .public)")
+                                    githubError = error.localizedDescription
+                                    firstErrorMessage = firstErrorMessage ?? error.localizedDescription
+                                }
+                            }
+                        }
+
+                    case .ado(let orgConfig, let outcome):
+                        let expectedGen = orgGens[orgConfig.id, default: 0]
+                        guard adoOrgGenerations[orgConfig.id, default: 0] == expectedGen,
+                            manifest.adoOrganizations.contains(where: { $0.id == orgConfig.id })
+                        else {
+                            continue
+                        }
+
+                        switch outcome {
+                        case .success(let payload):
+                            if let idx = manifest.adoOrganizations.firstIndex(where: {
+                                $0.id == payload.updatedConfig.id
+                            }) {
+                                manifest.adoOrganizations[idx] = payload.updatedConfig
+                            }
+                            let scopeKey = AppManifest.adoBaselineScope(organizationID: orgConfig.id)
+                            let isInitialBaseline = !manifest.baselineSeededScopes.contains(scopeKey)
+                            let persisted = await reconcileRemoteBatch(
+                                provider: .azureDevOps,
+                                organizationFilter: orgConfig.organization,
+                                openBatch: payload.openBatch,
+                                closedArchiveItems: payload.closedArchiveItems,
+                                isInitialBaseline: isInitialBaseline,
+                                expectedGeneration: { [weak self] in
+                                    self?.adoOrgGenerations[orgConfig.id, default: 0] == expectedGen
+                                        && self?.manifest.adoOrganizations.contains(where: { $0.id == orgConfig.id })
+                                            == true
+                                },
+                                at: now
+                            )
+                            if persisted && adoOrgGenerations[orgConfig.id, default: 0] == expectedGen {
+                                succeededAny = true
+                                adoOrgErrors[orgConfig.id] = nil
+                                manifest.adoOrgLastSyncAt[orgConfig.id] = now
+                                manifest.baselineSeededScopes.insert(scopeKey)
+                                if syncClosedArchive { closedArchiveLoadedForScope.insert(scopeKey) }
+                            }
+                        case .failure(let error):
+                            if !(error is CancellationError) {
+                                Self.logger.error(
+                                    "ADO org \(orgConfig.organization, privacy: .public) sync failed: \(error.localizedDescription, privacy: .public)"
+                                )
+                                adoOrgErrors[orgConfig.id] = error.localizedDescription
+                                firstErrorMessage = firstErrorMessage ?? error.localizedDescription
+                            }
+                        }
+                    case .adapter(let descriptor, let result):
+                        switch result {
+                        case .success(let batch):
+                            do {
+                                _ = try await ingestSignals(
+                                    batch.signals,
+                                    snapshot: AdapterSnapshot(
+                                        descriptor: descriptor,
+                                        batch: batch,
+                                        refreshGeneration: currentRefreshGen
+                                    ),
+                                    at: now
+                                )
+                                guard refreshGeneration == currentRefreshGen else { continue }
+                                adapterErrors[descriptor.sourceID] = nil
+                                adapterLastSyncAt[descriptor.sourceID] = now
+                                succeededAny = true
+                            } catch {
+                                if !(error is CancellationError) {
+                                    adapterErrors[descriptor.sourceID] = error.localizedDescription
+                                    firstErrorMessage = firstErrorMessage ?? error.localizedDescription
+                                }
+                            }
+                        case .failure(let error):
+                            if !(error is CancellationError) {
+                                adapterErrors[descriptor.sourceID] = error.localizedDescription
+                                firstErrorMessage = firstErrorMessage ?? error.localizedDescription
+                            }
+                        }
                     }
-                case .failure(let error):
-                    if !(error is CancellationError) {
-                        Self.logger.error("ADO org \(orgConfig.organization, privacy: .public) sync failed: \(error.localizedDescription, privacy: .public)")
-                        adoOrgErrors[orgConfig.id] = error.localizedDescription
-                        firstErrorMessage = firstErrorMessage ?? error.localizedDescription
+                    if refreshGeneration == currentRefreshGen {
+                        persistManifest()
+                        reconcilePresentation(cause: userInitiated ? .userRefresh : .backgroundSync)
+                        syncActingTicker()
                     }
                 }
             }
 
             guard refreshGeneration == currentRefreshGen else { return }
 
+            let now = Date()
             if let firstErrorMessage, !succeededAny {
                 refreshState = .failed(firstErrorMessage)
             } else {
@@ -1344,13 +1525,19 @@ final class GADHDAppModel {
         }
     }
 
-    private struct GitHubSyncPayload {
+    private enum SourceRefreshOutcome: Sendable {
+        case github(Result<GitHubSyncPayload, Error>?)
+        case ado(AzureDevOpsOrgConfig, Result<ADOOrgSyncPayload, Error>)
+        case adapter(SourceDescriptor, Result<SourceSyncBatch, Error>)
+    }
+
+    private struct GitHubSyncPayload: Sendable {
         let openBatch: RemoteSyncBatch
         let closedArchiveItems: [RemoteWorkItem]
         let refreshedAccount: GitHubAccount?
     }
 
-    private struct ADOOrgSyncPayload {
+    private struct ADOOrgSyncPayload: Sendable {
         let updatedConfig: AzureDevOpsOrgConfig
         let openBatch: RemoteSyncBatch
         let closedArchiveItems: [RemoteWorkItem]
@@ -1379,46 +1566,75 @@ final class GADHDAppModel {
                 )
                 closedItems = closedBatch.items
             }
-            return .success(GitHubSyncPayload(
-                openBatch: openBatch,
-                closedArchiveItems: closedItems,
-                refreshedAccount: refreshedAccount
-            ))
+            return .success(
+                GitHubSyncPayload(
+                    openBatch: openBatch,
+                    closedArchiveItems: closedItems,
+                    refreshedAccount: refreshedAccount
+                ))
         } catch {
             return .failure(error)
         }
     }
 
-    private func fetchPerOrgADOOutcomes(
-        organizations: [AzureDevOpsOrgConfig],
+    private func fetchADOOutcome(
+        organization orgConfig: AzureDevOpsOrgConfig,
         includeClosedArchive: Bool
-    ) async -> [(AzureDevOpsOrgConfig, Result<ADOOrgSyncPayload, Error>)] {
-        guard !organizations.isEmpty else { return [] }
-        var results: [(AzureDevOpsOrgConfig, Result<ADOOrgSyncPayload, Error>)] = []
-        for orgConfig in organizations {
-            do {
-                let (updated, openBatch) = try await adoSession.syncPullRequests(
-                    orgConfig: orgConfig,
-                    state: .open
+    ) async -> Result<ADOOrgSyncPayload, Error> {
+        do {
+            let (updated, openBatch) = try await adoSession.syncPullRequests(
+                orgConfig: orgConfig,
+                state: .open
+            )
+            var closedItems: [RemoteWorkItem] = []
+            if includeClosedArchive {
+                let (_, closedBatch) = try await adoSession.syncPullRequests(
+                    orgConfig: updated,
+                    state: .closed
                 )
-                var closedItems: [RemoteWorkItem] = []
-                if includeClosedArchive {
-                    let (_, closedBatch) = try await adoSession.syncPullRequests(
-                        orgConfig: updated,
-                        state: .closed
-                    )
-                    closedItems = closedBatch.items
-                }
-                results.append((orgConfig, .success(ADOOrgSyncPayload(
+                closedItems = closedBatch.items
+            }
+            return .success(
+                ADOOrgSyncPayload(
                     updatedConfig: updated,
                     openBatch: openBatch,
                     closedArchiveItems: closedItems
-                ))))
-            } catch {
-                results.append((orgConfig, .failure(error)))
-            }
+                ))
+        } catch {
+            return .failure(error)
         }
-        return results
+    }
+
+    private func fetchAdapterOutcome(
+        _ adapter: any WorkSourceAdapter
+    ) async -> Result<SourceSyncBatch, Error> {
+        do {
+            let descriptor = adapter.descriptor
+            guard descriptor.capabilities.contains(.poll),
+                !descriptor.sourceID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                !descriptor.sourceID.contains("::"),
+                sourceAdapters.filter({
+                    $0.descriptor.sourceID.caseInsensitiveCompare(descriptor.sourceID) == .orderedSame
+                }).count == 1
+            else {
+                throw SourceAdapterError.invalidBatch(descriptor.sourceID)
+            }
+            let watermarks = Dictionary(
+                uniqueKeysWithValues:
+                    tasks
+                    .filter {
+                        $0.source == .external
+                            && $0.sourceID.caseInsensitiveCompare(descriptor.sourceID) == .orderedSame
+                    }
+                    .compactMap { task in task.hydratedRemoteUpdatedAt.map { (task.id, $0) } })
+            let prefix = "\(descriptor.sourceID.lowercased())::"
+            let knownIDs = try await graphStore.knownExternalEventIDs(provider: .external).filter {
+                $0.hasPrefix(prefix)
+            }
+            return .success(try await adapter.poll(watermarks: watermarks, knownExternalEventIDs: knownIDs))
+        } catch {
+            return .failure(error)
+        }
     }
 
     /// Never mutates `manifest` directly; returns `refreshedAccount` so the caller checks `githubGeneration` first!
@@ -1460,7 +1676,8 @@ final class GADHDAppModel {
         expectedGeneration: () -> Bool,
         at now: Date
     ) async -> Bool {
-        await runSerializedMutation { () async -> Bool in
+        let startedRefreshGeneration = refreshGeneration
+        return await runSerializedMutation { () async -> Bool in
             // Earlier writes land first, so the stored event IDs are complete.
             await writeChain?.value
             let knownEventIDs: Set<String>
@@ -1472,7 +1689,7 @@ final class GADHDAppModel {
             }
 
             // Strict post-await generation check before ANY state mutation!
-            guard expectedGeneration() else { return false }
+            guard expectedGeneration(), refreshGeneration == startedRefreshGeneration else { return false }
 
             let matchesScope: (WorkTask) -> Bool = { task in
                 guard task.source == provider else { return false }
@@ -1483,6 +1700,7 @@ final class GADHDAppModel {
             }
 
             // No await below until the save starts, so the outputs come from the live tasks.
+            let originals = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
             var existingByID = Dictionary(
                 uniqueKeysWithValues: tasks.filter(matchesScope).map { ($0.id, $0) }
             )
@@ -1497,6 +1715,7 @@ final class GADHDAppModel {
                         existing: existing,
                         knownExternalEventIDs: knownEventIDs,
                         remote: remote,
+                        rolesAreComplete: openBatch.isCompleteSnapshot,
                         at: now
                     )
                     outputs.append(output)
@@ -1557,6 +1776,7 @@ final class GADHDAppModel {
                     try await graphStore.saveTransitions(outputsToSave)
                 }
             }
+            // A newer refresh can start during a save. Keep committed activity unless its source owner changed.
             guard writeSucceeded, expectedGeneration() else { return false }
 
             // Prune closed/done items from the single pin owner (`manifest.pinnedItemIDs`)
@@ -1565,12 +1785,12 @@ final class GADHDAppModel {
                 manifest.pinnedItemIDs.removeAll { appliedClosedTaskIDs.contains($0) }
             }
             // A task that a local command changed during the save keeps its live state.
-            mergeSavedTransitions(outputs, locallyMutatedTaskIDs: locallyMutatedTaskIDs)
+            mergeSavedTransitions(outputs, locallyMutatedTaskIDs: locallyMutatedTaskIDs, originals: originals)
             if !canEnterFocusOnly { focusOnlyMode = false }
             if let summary = try? await graphStore.todayWorkSummary(now: now), expectedGeneration() {
                 todaySummary = summary
             }
-            return true
+            return refreshGeneration == startedRefreshGeneration
         }
     }
 
@@ -1708,6 +1928,7 @@ final class GADHDAppModel {
         actionError = nil
         githubError = nil
         adoOrgErrors = [:]
+        adapterErrors = [:]
         if case .failed = refreshState {
             refreshState = .idle
         }
@@ -1765,6 +1986,8 @@ final class GADHDAppModel {
             focusOnlyMode = false
             githubError = nil
             adoOrgErrors = [:]
+            adapterErrors = [:]
+            adapterLastSyncAt = [:]
             manifestError = nil
             graphStoreError = nil
             actionError = nil
@@ -1829,18 +2052,94 @@ final class GADHDAppModel {
     }
 
     /// Puts outputs that the store already saved into the live task list. The caller shows them.
-    /// A task that a local command changed during the save keeps its live state. The store gets that state again,
-    /// so memory and store stay equal.
-    private func mergeSavedTransitions(_ outputs: [AutodoTransitionOutput], locallyMutatedTaskIDs: Set<String>) {
+    /// Local commands keep their sessions. New remote activity and metadata remain in memory and on disk.
+    private func mergeSavedTransitions(
+        _ outputs: [AutodoTransitionOutput],
+        locallyMutatedTaskIDs: Set<String>,
+        originals: [String: WorkTask]
+    ) {
         var savedByID: [String: WorkTask] = [:]
         for output in outputs {
             savedByID[output.task.id] = output.task
         }
         var liveByID = Dictionary(tasks.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        var correctionOutputs: [AutodoTransitionOutput] = []
         for (taskID, saved) in savedByID where !locallyMutatedTaskIDs.contains(taskID) {
             liveByID[taskID] = saved
         }
+        for taskID in locallyMutatedTaskIDs {
+            guard var live = liveByID[taskID], let saved = savedByID[taskID],
+                let original = originals[taskID]
+            else { continue }
+            func merge<Value: Equatable>(_ keyPath: WritableKeyPath<WorkTask, Value>) {
+                if saved[keyPath: keyPath] != original[keyPath: keyPath] {
+                    live[keyPath: keyPath] = saved[keyPath: keyPath]
+                }
+            }
+            merge(\.title)
+            merge(\.url)
+            merge(\.repository)
+            merge(\.organization)
+            merge(\.project)
+            merge(\.repositoryOwnerKind)
+            merge(\.roles)
+            merge(\.reviewStatus)
+            merge(\.labels)
+            merge(\.people)
+            merge(\.issueType)
+            merge(\.parent)
+            merge(\.headerFingerprint)
+            merge(\.remoteState)
+            live.remoteUpdatedAt = max(live.remoteUpdatedAt, saved.remoteUpdatedAt)
+            live.hydratedRemoteUpdatedAt = saved.hydratedRemoteUpdatedAt
+            live.needsBaselineHydration = saved.needsBaselineHydration
+            live.baselineActivityCutoffAt = saved.baselineActivityCutoffAt
+            if let activity = saved.latestActivity,
+                live.latestActivity == nil || activity.occurredAt >= live.latestActivity!.occurredAt
+            {
+                live.latestActivity = activity
+            }
+            if let mine = saved.lastMyActivityAt {
+                live.lastMyActivityAt = max(live.lastMyActivityAt ?? mine, mine)
+            }
+            if let other = saved.lastOtherActivityAt,
+                live.lastOtherActivityAt == nil || other >= live.lastOtherActivityAt!
+            {
+                live.lastOtherActivityAt = other
+                live.lastOtherActorLogin = saved.lastOtherActorLogin
+            }
+            if let attention = saved.attention, attention != original.attention,
+                live.lifecycle != .forgotten, live.lifecycle != .done
+            {
+                live.attention = attention
+                live.rankTimestamp = max(live.rankTimestamp, attention.occurredAt)
+                if live.lifecycle == .deferred {
+                    live.lifecycle = .idle
+                    live.deferUntil = nil
+                }
+            }
+            if saved.lifecycle == .done, original.lifecycle != .done {
+                let endedAt = outputs.lazy.filter { $0.task.id == taskID }
+                    .flatMap(\.graphEvents)
+                    .filter { $0.eventType == "remote_closed" || $0.eventType == "remote_out_of_scope" }
+                    .map(\.occurredAt).max() ?? saved.remoteUpdatedAt
+                let event: AutodoEvent =
+                    saved.remoteState == .open
+                    ? .remoteOutOfScope(at: endedAt)
+                    : .remoteClosed(state: saved.remoteState, at: endedAt)
+                if case .success(let output) = AutodoStateMachine.transition(live, on: event) {
+                    live = output.task
+                    correctionOutputs.append(output)
+                }
+            }
+            liveByID[taskID] = live
+        }
         tasks = AutodoStateMachine.sortTasks(Array(liveByID.values), pinnedIDs: pinnedSet)
+        let hiddenIDs = Set(tasks.filter { $0.lifecycle == .done || $0.lifecycle == .forgotten }.map(\.id))
+        if !hiddenIDs.isDisjoint(with: manifest.pinnedItemIDs) {
+            manifest.pinnedItemIDs.removeAll { hiddenIDs.contains($0) }
+            persistManifest()
+        }
 
         var liveSnapshots: [String: WorkTask?] = [:]
         for taskID in locallyMutatedTaskIDs.intersection(savedByID.keys) {
@@ -1850,7 +2149,9 @@ final class GADHDAppModel {
         }
         guard !liveSnapshots.isEmpty else { return }
         let snapshots = liveSnapshots
+        let corrections = correctionOutputs
         enqueueGraphWrite { [graphStore] in
+            try await graphStore.saveTransitions(corrections)
             try await graphStore.restoreState(
                 taskSnapshots: snapshots,
                 lineSnapshots: [],

@@ -1,5 +1,8 @@
 import Foundation
 
+private let githubSearchResultLimit = 1_000
+private let githubHydrationAttemptLimit = 60
+
 struct RemoteSyncBatch: Equatable, Sendable {
     let items: [RemoteWorkItem]
     let isCompleteSnapshot: Bool
@@ -23,6 +26,7 @@ struct GitHubClient: GitHubClientProtocol {
     private let transport: any HTTPTransporting
     private let endpoint: URL
     private let decoder = JSONDecoder()
+    private let hydrationRotation = HydrationAttemptRotation()
 
     init(
         transport: any HTTPTransporting = URLSessionHTTPTransport(),
@@ -69,29 +73,24 @@ struct GitHubClient: GitHubClientProtocol {
         let authoredPRQuery = "\(stateClause)is:pr author:@me sort:updated-desc"
         let reviewPRQuery = "\(stateClause)is:pr review-requested:@me sort:updated-desc"
 
-        let phase1: Phase1DiscoveryData = try await send(
-            query: Self.phase1DiscoveryQuery,
-            variables: Phase1Variables(
-                assignedQuery: assignedQuery,
-                authoredPRQuery: authoredPRQuery,
-                reviewPRQuery: reviewPRQuery
-            ),
-            accessToken: accessToken
-        )
-
-        let hasMorePages = (phase1.assigned.pageInfo?.hasNextPage ?? false)
-            || (phase1.authoredPRs.pageInfo?.hasNextPage ?? false)
-            || (phase1.reviewRequested.pageInfo?.hasNextPage ?? false)
-
         var mergedByID: [String: DiscoveredGitHubNode] = [:]
+        var isCompleteSnapshot = true
         func ingest(_ nodes: [DiscoveryNode?], role: ParticipationRole) throws {
+            if nodes.contains(where: { $0 == nil }) {
+                isCompleteSnapshot = false
+            }
             for case let node? in nodes {
                 guard let parsed = try makeDiscoveredNode(from: node, role: role) else {
+                    isCompleteSnapshot = false
                     continue
                 }
                 if var existing = mergedByID[parsed.graphQLID] {
                     if !existing.roles.contains(role) {
                         existing.roles.append(role)
+                        existing.roles = ParticipationRole.allCases.filter { existing.roles.contains($0) }
+                    }
+                    if parsed.reviewStatus?.isRequired == true {
+                        existing.reviewStatus = parsed.reviewStatus
                     }
                     mergedByID[parsed.graphQLID] = existing
                 } else {
@@ -100,9 +99,50 @@ struct GitHubClient: GitHubClientProtocol {
             }
         }
 
-        try ingest(phase1.assigned.nodes, role: .assigned)
-        try ingest(phase1.authoredPRs.nodes, role: .authored)
-        try ingest(phase1.reviewRequested.nodes, role: .reviewer)
+        var paginationByRole = Dictionary(
+            uniqueKeysWithValues: DiscoveryRole.allCases.map { ($0, DiscoveryPaginationState()) }
+        )
+        var activeRoles = Set(DiscoveryRole.allCases)
+
+        while !activeRoles.isEmpty {
+            let assigned = paginationByRole[.assigned]!
+            let authored = paginationByRole[.authoredPRs]!
+            let reviewer = paginationByRole[.reviewRequested]!
+            let phase1: Phase1DiscoveryData = try await send(
+                query: Self.phase1DiscoveryQuery,
+                variables: Phase1Variables(
+                    assignedQuery: assignedQuery,
+                    authoredPRQuery: authoredPRQuery,
+                    reviewPRQuery: reviewPRQuery,
+                    assignedCursor: assigned.cursor,
+                    authoredCursor: authored.cursor,
+                    reviewCursor: reviewer.cursor,
+                    includeAssigned: activeRoles.contains(.assigned),
+                    includeAuthored: activeRoles.contains(.authoredPRs),
+                    includeReview: activeRoles.contains(.reviewRequested)
+                ),
+                accessToken: accessToken
+            )
+
+            for role in DiscoveryRole.allCases where activeRoles.contains(role) {
+                guard let connection = phase1.connection(for: role) else {
+                    isCompleteSnapshot = false
+                    activeRoles.remove(role)
+                    continue
+                }
+
+                try ingest(connection.nodes, role: role.participationRole)
+                var pagination = paginationByRole[role]!
+                let progress = pagination.consume(connection)
+                paginationByRole[role] = pagination
+                if !progress.isComplete {
+                    isCompleteSnapshot = false
+                }
+                if !progress.hasMorePages {
+                    activeRoles.remove(role)
+                }
+            }
+        }
 
         // Determine which items need Phase 2 comment/review hydration using the dedicated hydration watermark (DP3)
         let changedIDs: [String] = mergedByID.values
@@ -114,15 +154,24 @@ struct GitHubClient: GitHubClientProtocol {
                 }
                 return item.remoteUpdatedAt > previousHydratedAt
             }
-            .sorted { $0.remoteUpdatedAt > $1.remoteUpdatedAt }
-            .prefix(60)
+            .sorted {
+                if $0.remoteUpdatedAt == $1.remoteUpdatedAt {
+                    return $0.canonicalID < $1.canonicalID
+                }
+                return $0.remoteUpdatedAt > $1.remoteUpdatedAt
+            }
             .map(\.graphQLID)
+        let selectedChangedIDs = hydrationRotation.select(
+            from: changedIDs,
+            state: state,
+            limit: githubHydrationAttemptLimit
+        )
 
         var hydratedGraphQLIDs = Set<String>()
         var activitiesByGraphQLID: [String: [RemoteActivity]] = [:]
-        if !changedIDs.isEmpty {
-            let chunks = stride(from: 0, to: changedIDs.count, by: 20).map {
-                Array(changedIDs[$0..<min($0 + 20, changedIDs.count)])
+        if !selectedChangedIDs.isEmpty {
+            let chunks = stride(from: 0, to: selectedChangedIDs.count, by: 20).map {
+                Array(selectedChangedIDs[$0..<min($0 + 20, selectedChangedIDs.count)])
             }
             for chunk in chunks {
                 let hydrated: Phase2HydrationData = try await send(
@@ -132,8 +181,10 @@ struct GitHubClient: GitHubClientProtocol {
                 )
                 for case let node? in hydrated.nodes {
                     guard let id = node.id else { continue }
-                    hydratedGraphQLIDs.insert(id)
                     activitiesByGraphQLID[id] = extractActivities(from: node)
+                    if node.hasCompleteHistory {
+                        hydratedGraphQLIDs.insert(id)
+                    }
                 }
             }
         }
@@ -174,7 +225,7 @@ struct GitHubClient: GitHubClientProtocol {
         }
         .sorted { $0.remoteUpdatedAt > $1.remoteUpdatedAt }
 
-        return RemoteSyncBatch(items: items, isCompleteSnapshot: !hasMorePages)
+        return RemoteSyncBatch(items: items, isCompleteSnapshot: isCompleteSnapshot)
     }
 
     // MARK: - Activity Extraction (Direct Comment & Review Deep Links)
@@ -566,17 +617,33 @@ struct GitHubClient: GitHubClientProtocol {
     """
 
     private static let phase1DiscoveryQuery = """
-    query Phase1Discovery($assignedQuery: String!, $authoredPRQuery: String!, $reviewPRQuery: String!) {
-      assigned: search(query: $assignedQuery, type: ISSUE, first: 100) {
-        pageInfo { hasNextPage }
+    query Phase1Discovery(
+      $assignedQuery: String!,
+      $authoredPRQuery: String!,
+      $reviewPRQuery: String!,
+      $assignedCursor: String,
+      $authoredCursor: String,
+      $reviewCursor: String,
+      $includeAssigned: Boolean!,
+      $includeAuthored: Boolean!,
+      $includeReview: Boolean!
+    ) {
+      assigned: search(query: $assignedQuery, type: ISSUE, first: 100, after: $assignedCursor)
+        @include(if: $includeAssigned) {
+        issueCount
+        pageInfo { hasNextPage endCursor }
         nodes { ...WorkNodeFields }
       }
-      authoredPRs: search(query: $authoredPRQuery, type: ISSUE, first: 50) {
-        pageInfo { hasNextPage }
+      authoredPRs: search(query: $authoredPRQuery, type: ISSUE, first: 50, after: $authoredCursor)
+        @include(if: $includeAuthored) {
+        issueCount
+        pageInfo { hasNextPage endCursor }
         nodes { ...WorkNodeFields }
       }
-      reviewRequested: search(query: $reviewPRQuery, type: ISSUE, first: 50) {
-        pageInfo { hasNextPage }
+      reviewRequested: search(query: $reviewPRQuery, type: ISSUE, first: 50, after: $reviewCursor)
+        @include(if: $includeReview) {
+        issueCount
+        pageInfo { hasNextPage endCursor }
         nodes { ...WorkNodeFields }
       }
     }
@@ -632,6 +699,7 @@ struct GitHubClient: GitHubClientProtocol {
         ... on Issue {
           id
           comments(last: 10) {
+            pageInfo { hasPreviousPage }
             nodes {
               id
               url
@@ -646,6 +714,7 @@ struct GitHubClient: GitHubClientProtocol {
         ... on PullRequest {
           id
           comments(last: 10) {
+            pageInfo { hasPreviousPage }
             nodes {
               id
               url
@@ -657,6 +726,7 @@ struct GitHubClient: GitHubClientProtocol {
             }
           }
           reviews(last: 8, states: [COMMENTED, APPROVED, CHANGES_REQUESTED, DISMISSED]) {
+            pageInfo { hasPreviousPage }
             nodes {
               id
               url
@@ -668,6 +738,7 @@ struct GitHubClient: GitHubClientProtocol {
               viewerDidAuthor
               author { __typename login }
               comments(last: 10) {
+                pageInfo { hasPreviousPage }
                 nodes {
                   id
                   url
@@ -700,13 +771,38 @@ private struct DiscoveredGitHubNode {
     let organization: String
     let ownerKind: RepositoryOwnerKind
     var roles: [ParticipationRole]
-    let reviewStatus: ReviewerStatus?
+    var reviewStatus: ReviewerStatus?
     let labels: [String]
     let people: [String]
     let issueType: String?
     let parent: ParentIssueReference?
     let remoteUpdatedAt: Date
     let createdAt: Date
+}
+
+private final class HydrationAttemptRotation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var queueByState: [AssignedItemState: [String]] = [:]
+
+    func select(
+        from orderedIDs: [String],
+        state: AssignedItemState,
+        limit: Int
+    ) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard !orderedIDs.isEmpty else {
+            return []
+        }
+        let currentIDs = Set(orderedIDs)
+        var queue = (queueByState[state] ?? []).filter { currentIDs.contains($0) }
+        let queuedIDs = Set(queue)
+        queue.append(contentsOf: orderedIDs.filter { !queuedIDs.contains($0) })
+        let selected = Array(queue.prefix(limit))
+        queueByState[state] = Array(queue.dropFirst(selected.count)) + selected
+        return selected
+    }
 }
 
 private struct GraphQLRequest<RequestVariables: Encodable>: Encodable {
@@ -720,6 +816,12 @@ private struct Phase1Variables: Encodable {
     let assignedQuery: String
     let authoredPRQuery: String
     let reviewPRQuery: String
+    let assignedCursor: String?
+    let authoredCursor: String?
+    let reviewCursor: String?
+    let includeAssigned: Bool
+    let includeAuthored: Bool
+    let includeReview: Bool
 }
 
 private struct Phase2Variables: Encodable {
@@ -777,16 +879,73 @@ private struct OrganizationNode: Decodable {
 }
 
 private struct Phase1DiscoveryData: Decodable {
-    let assigned: DiscoveryConnection
-    let authoredPRs: DiscoveryConnection
-    let reviewRequested: DiscoveryConnection
+    let assigned: DiscoveryConnection?
+    let authoredPRs: DiscoveryConnection?
+    let reviewRequested: DiscoveryConnection?
+
+    func connection(for role: DiscoveryRole) -> DiscoveryConnection? {
+        switch role {
+        case .assigned:
+            assigned
+        case .authoredPRs:
+            authoredPRs
+        case .reviewRequested:
+            reviewRequested
+        }
+    }
+}
+
+private enum DiscoveryRole: CaseIterable, Hashable {
+    case assigned
+    case authoredPRs
+    case reviewRequested
+
+    var participationRole: ParticipationRole {
+        switch self {
+        case .assigned: .assigned
+        case .authoredPRs: .authored
+        case .reviewRequested: .reviewer
+        }
+    }
+}
+
+private struct DiscoveryPaginationState {
+    var cursor: String?
+    private var resultCount = 0
+    private var seenCursors: Set<String> = []
+
+    mutating func consume(
+        _ connection: DiscoveryConnection
+    ) -> (hasMorePages: Bool, isComplete: Bool) {
+        resultCount += connection.nodes.count
+        let reportsCappedSearch = (connection.issueCount ?? 0) >= githubSearchResultLimit
+        guard resultCount < githubSearchResultLimit else {
+            return (false, false)
+        }
+        guard let pageInfo = connection.pageInfo else {
+            return (false, false)
+        }
+        guard pageInfo.hasNextPage else {
+            return (false, !reportsCappedSearch)
+        }
+        guard let nextCursor = pageInfo.endCursor,
+              !nextCursor.isEmpty,
+              seenCursors.insert(nextCursor).inserted
+        else {
+            return (false, false)
+        }
+        cursor = nextCursor
+        return (true, !reportsCappedSearch)
+    }
 }
 
 private struct DiscoveryPageInfo: Decodable {
     let hasNextPage: Bool
+    let endCursor: String?
 }
 
 private struct DiscoveryConnection: Decodable {
+    let issueCount: Int?
     let pageInfo: DiscoveryPageInfo?
     let nodes: [DiscoveryNode?]
 }
@@ -877,10 +1036,28 @@ private struct HydratedNode: Decodable {
         case typename = "__typename"
         case id, comments, reviews
     }
+
+    var hasCompleteHistory: Bool {
+        guard typename == "Issue" || typename == "PullRequest",
+              comments?.hasCompleteHistory == true
+        else {
+            return false
+        }
+        if typename == "PullRequest" {
+            return reviews?.hasCompleteHistory == true
+        }
+        return true
+    }
 }
 
 private struct CommentConnection: Decodable {
+    let pageInfo: HydrationPageInfo?
     let nodes: [CommentNode?]
+
+    var hasCompleteHistory: Bool {
+        pageInfo?.hasPreviousPage == false
+            && nodes.allSatisfy { $0 != nil }
+    }
 }
 
 private struct CommentNode: Decodable {
@@ -894,7 +1071,22 @@ private struct CommentNode: Decodable {
 }
 
 private struct ReviewConnection: Decodable {
+    let pageInfo: HydrationPageInfo?
     let nodes: [ReviewNode?]
+
+    var hasCompleteHistory: Bool {
+        guard pageInfo?.hasPreviousPage == false else {
+            return false
+        }
+        for review in nodes {
+            guard let review,
+                  review.comments?.hasCompleteHistory == true
+            else {
+                return false
+            }
+        }
+        return true
+    }
 }
 
 private struct ReviewNode: Decodable {
@@ -908,4 +1100,8 @@ private struct ReviewNode: Decodable {
     let viewerDidAuthor: Bool?
     let author: ActorNode?
     let comments: CommentConnection?
+}
+
+private struct HydrationPageInfo: Decodable {
+    let hasPreviousPage: Bool?
 }

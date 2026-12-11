@@ -487,6 +487,7 @@ struct WorkTask: Codable, Hashable, Identifiable, Sendable {
     var lastOtherActorLogin: String?
     /// `true` while an item of a first baseline waits for its first hydration. That hydration stores old activity without a surge.
     var needsBaselineHydration: Bool = false
+    var baselineActivityCutoffAt: Date?
 
     init(
         id: String,
@@ -522,7 +523,8 @@ struct WorkTask: Codable, Hashable, Identifiable, Sendable {
         lastMyActivityAt: Date? = nil,
         lastOtherActivityAt: Date? = nil,
         lastOtherActorLogin: String? = nil,
-        needsBaselineHydration: Bool = false
+        needsBaselineHydration: Bool = false,
+        baselineActivityCutoffAt: Date? = nil
     ) {
         self.id = id
         self.source = source
@@ -558,6 +560,7 @@ struct WorkTask: Codable, Hashable, Identifiable, Sendable {
         self.lastOtherActivityAt = lastOtherActivityAt
         self.lastOtherActorLogin = lastOtherActorLogin
         self.needsBaselineHydration = needsBaselineHydration
+        self.baselineActivityCutoffAt = baselineActivityCutoffAt
     }
 
     var directCommentURL: URL? {
@@ -592,7 +595,7 @@ extension WorkTask {
         case latestActivity, remoteUpdatedAt, hydratedRemoteUpdatedAt
         case createdAt, rankTimestamp, headerFingerprint, deferUntil
         case lastMyActivityAt, lastOtherActivityAt, lastOtherActorLogin
-        case needsBaselineHydration
+        case needsBaselineHydration, baselineActivityCutoffAt
     }
 
     /// Reads rows saved before Autodo v2 and fills missing activity stamps from existing metadata.
@@ -629,6 +632,7 @@ extension WorkTask {
         headerFingerprint = try container.decodeIfPresent(String.self, forKey: .headerFingerprint)
         deferUntil = try container.decodeIfPresent(Date.self, forKey: .deferUntil)
         needsBaselineHydration = try container.decodeIfPresent(Bool.self, forKey: .needsBaselineHydration) ?? false
+        baselineActivityCutoffAt = try container.decodeIfPresent(Date.self, forKey: .baselineActivityCutoffAt)
 
         let decodedMine = try container.decodeIfPresent(Date.self, forKey: .lastMyActivityAt)
         let decodedOther = try container.decodeIfPresent(Date.self, forKey: .lastOtherActivityAt)
@@ -1060,10 +1064,65 @@ struct AssignedItemFilters: Codable, Equatable, Sendable {
     }
 
     static func matchesSearch(_ task: WorkTask, query: String) -> Bool {
-        let tokens = query
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: \.isWhitespace)
-            .map { $0.lowercased() }
+        func normalize(_ value: String) -> String {
+            value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        }
+
+        func parsedTokens(
+            in value: String
+        ) -> [(text: String, negated: Bool, qualifierAware: Bool)] {
+            let characters = Array(value)
+            var result: [(text: String, negated: Bool, qualifierAware: Bool)] = []
+            var index = 0
+
+            while index < characters.count {
+                while index < characters.count, characters[index].isWhitespace {
+                    index += 1
+                }
+                guard index < characters.count else { break }
+
+                var negated = false
+                if characters[index] == "-",
+                   index + 1 < characters.count,
+                   !characters[index + 1].isWhitespace {
+                    negated = true
+                    index += 1
+                }
+
+                let qualifierAware = index < characters.count && characters[index] != "\""
+                var text = ""
+                var inQuotes = false
+
+                while index < characters.count {
+                    let character = characters[index]
+                    if character == "\\",
+                       inQuotes,
+                       index + 1 < characters.count,
+                       characters[index + 1] == "\"" || characters[index + 1] == "\\" {
+                        text.append(characters[index + 1])
+                        index += 2
+                        continue
+                    }
+                    if character == "\"" {
+                        inQuotes.toggle()
+                        index += 1
+                        continue
+                    }
+                    if character.isWhitespace && !inQuotes {
+                        break
+                    }
+                    text.append(character)
+                    index += 1
+                }
+
+                if !text.isEmpty {
+                    result.append((text: text, negated: negated, qualifierAware: qualifierAware))
+                }
+            }
+            return result
+        }
+
+        let tokens = parsedTokens(in: query)
         guard !tokens.isEmpty else {
             return true
         }
@@ -1091,7 +1150,154 @@ struct AssignedItemFilters: Codable, Equatable, Sendable {
         .joined(separator: " ")
         .lowercased()
 
-        return tokens.allSatisfy { haystack.contains($0) }
+        func isIdentifierCharacter(_ character: Character?) -> Bool {
+            guard let character else { return false }
+            return character.isLetter
+                || character.isNumber
+                || character == "_"
+                || character == "-"
+        }
+
+        func containsIdentifier(_ value: String, in text: String) -> Bool {
+            let value = value.lowercased()
+            guard !value.isEmpty else { return false }
+            var searchStart = text.startIndex
+
+            while let range = text.range(
+                of: value,
+                range: searchStart..<text.endIndex
+            ) {
+                let previous = range.lowerBound == text.startIndex
+                    ? nil
+                    : text[text.index(before: range.lowerBound)]
+                let next = range.upperBound == text.endIndex
+                    ? nil
+                    : text[range.upperBound]
+                if !isIdentifierCharacter(previous), !isIdentifierCharacter(next) {
+                    return true
+                }
+                searchStart = range.upperBound
+            }
+            return false
+        }
+
+        func exact(_ actual: String?, _ expected: String) -> Bool {
+            guard let actual else { return false }
+            return normalize(actual) == normalize(expected)
+        }
+
+        func matchesPerson(_ value: String) -> Bool {
+            var person = normalize(value)
+            if person.hasPrefix("@") {
+                person.removeFirst()
+            }
+            guard !person.isEmpty else { return false }
+
+            let people = task.people
+                + [task.attention?.actorLogin, task.latestActivity?.actorLogin, task.lastOtherActorLogin]
+                    .compactMap { $0 }
+            return people.contains { normalize($0) == person }
+        }
+
+        func matchesText(_ value: String) -> Bool {
+            let term = value.lowercased()
+            if term.hasPrefix("#"), term.count > 1 {
+                let identifier = String(term.dropFirst())
+                if let issueNumber = Int(identifier) {
+                    return task.number == issueNumber || task.parent?.number == issueNumber
+                }
+                return task.labels.contains { normalize($0) == identifier }
+                    || containsIdentifier(term, in: haystack)
+            }
+            if term.hasPrefix("@"), term.count > 1 {
+                return matchesPerson(term) || containsIdentifier(term, in: haystack)
+            }
+            return haystack.contains(term)
+        }
+
+        func matchesQualifier(_ text: String) -> Bool? {
+            guard let colon = text.firstIndex(of: ":") else { return nil }
+
+            let key = normalize(String(text[..<colon]))
+            let value = String(text[text.index(after: colon)...])
+            switch key {
+            case "source":
+                let candidate = normalize(value)
+                let matchesAlias: Bool
+                switch candidate {
+                case "github", "gh":
+                    matchesAlias = task.source == .github
+                case "azuredevops", "azure devops", "azure-devops", "ado":
+                    matchesAlias = task.source == .azureDevOps
+                case "local", "idea", "ideas":
+                    matchesAlias = task.source == .local
+                case "external", "api":
+                    matchesAlias = task.source == .external
+                default:
+                    matchesAlias = false
+                }
+                return matchesAlias || exact(task.sourceID, value)
+            case "org":
+                return exact(task.organization, value)
+            case "repo":
+                return exact(task.repository, value)
+            case "label":
+                return task.labels.contains { exact($0, value) }
+            case "type":
+                if exact(task.issueType, value) {
+                    return true
+                }
+                switch normalize(value) {
+                case "issue":
+                    return task.kind == .issue
+                case "pr", "pullrequest", "pull-request", "pull request":
+                    return task.kind == .pullRequest
+                case "idea":
+                    return task.kind == .idea
+                default:
+                    return false
+                }
+            case "is":
+                switch normalize(value) {
+                case "open", "closed", "merged":
+                    return normalize(task.remoteState.rawValue) == normalize(value)
+                case "issue":
+                    return task.kind == .issue
+                case "pr", "pullrequest", "pull-request", "pull request":
+                    return task.kind == .pullRequest
+                case "idea":
+                    return task.kind == .idea
+                case "draft":
+                    return task.reviewStatus?.isDraft == true
+                default:
+                    return false
+                }
+            case "role":
+                switch normalize(value) {
+                case "assigned", "assignee":
+                    return task.roles.contains(.assigned)
+                case "authored", "author":
+                    return task.roles.contains(.authored)
+                case "reviewer", "review", "review-requested":
+                    return task.roles.contains(.reviewer)
+                case "local", "idea":
+                    return task.roles.contains(.local)
+                default:
+                    return false
+                }
+            case "involves":
+                return matchesPerson(value)
+            default:
+                return nil
+            }
+        }
+
+        return tokens.allSatisfy { token in
+            let matches = token.qualifierAware
+                ? matchesQualifier(token.text) ?? matchesText(token.text)
+                : matchesText(token.text)
+            return token.negated ? !matches : matches
+        }
     }
 
     private func normalize(_ value: String) -> String {

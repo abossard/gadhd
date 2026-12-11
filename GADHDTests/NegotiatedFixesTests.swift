@@ -126,6 +126,274 @@ private actor PausingSaveGraphStore: GraphStoring {
 @Suite("Negotiated Axiomatic & Systems Fixes (F1-F11b)")
 @MainActor
 struct NegotiatedFixesTests {
+    @Test(arguments: [false, true])
+    func pollsAdaptersWithIndependentBaselinesAndScopedSnapshots(complete: Bool) async throws {
+        let base = Date(timeIntervalSince1970: 1_780_000_000)
+        let sourceIDs = ["mail:graph", "mail:graph", "files:watcher"]
+        let items = sourceIDs.enumerated().map { index, sourceID in
+            NormalizedWorkItem(
+                canonicalID: "external:\(index)", sourceID: sourceID, kind: .issue, remoteState: .open,
+                number: nil, title: "Work \(index)", url: URL(string: "https://example.com/\(index)"),
+                repositoryKey: nil, organization: nil, roles: [.assigned], labels: [], people: [], parent: nil,
+                remoteUpdatedAt: base, createdAt: base, wasHydrated: true
+            )
+        }
+        let activity = RemoteActivity(
+            externalEventID: "reply-1", kind: .comment, actorLogin: "peer", actorKind: .human,
+            occurredAt: base.addingTimeInterval(60), deepLinkURL: URL(string: "https://example.com/0#reply")!,
+            preview: "Please review"
+        )
+        let secondBatch = SourceSyncBatch(
+            signals: [.humanActivity(taskID: items[0].canonicalID, sourceID: sourceIDs[0], activity: activity)],
+            openCanonicalIDs: [items[0].canonicalID], isCompleteOpenSnapshot: complete
+        )
+        let mail = ScriptedSourceAdapter(sourceID: sourceIDs[0], batches: [
+            SourceSyncBatch(
+                signals: items.prefix(2).map(SourceSignal.upsertItem) + [
+                    .statusChanged(
+                        taskID: items[0].canonicalID,
+                        patch: SourceStatusPatch(roles: [.assigned, .reviewer], summary: "Review requested"),
+                        occurredAt: base
+                    )
+                ],
+                openCanonicalIDs: Set(items.prefix(2).map(\.canonicalID)), isCompleteOpenSnapshot: false
+            ),
+            secondBatch, secondBatch
+        ])
+        let files = ScriptedSourceAdapter(sourceID: sourceIDs[2], batches: [
+            SourceSyncBatch(
+                signals: [
+                    .upsertItem(items[2]),
+                    .statusChanged(
+                        taskID: items[2].canonicalID,
+                        patch: SourceStatusPatch(remoteState: .closed, summary: "Closed"),
+                        occurredAt: base
+                    )
+                ], openCanonicalIDs: [],
+                isCompleteOpenSnapshot: true
+            ),
+            SourceSyncBatch(
+                signals: [.closedUpstream(taskID: items[0].canonicalID, state: .closed, occurredAt: base)],
+                openCanonicalIDs: [], isCompleteOpenSnapshot: true
+            )
+        ])
+        let store = try makeMemoryGraphStore()
+        let model = GADHDAppModel(
+            manifestStore: MemoryManifestStore(manifest: .initial), graphStore: store,
+            accountSession: StubAccountSession(), githubClient: DelayedGitHubClient(items: []),
+            adoSession: StubAzureDevOpsSession(), workspaceLauncher: StubWorkspaceLauncher(),
+            sourceAdapters: [mail, files]
+        )
+        model.refresh()
+        for _ in 0..<2_000 where model.isRefreshing { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(!model.isRefreshing)
+        #expect(model.tasks.count == 3)
+        #expect(model.tasks.allSatisfy { $0.attention == nil })
+        #expect(!model.manifest.baselineSeededScopes.contains("adapter:mail:graph"))
+        model.searchQuery = "source:mail:graph"
+        #expect(Set(model.visibleTasks.map(\.id)) == Set(items.prefix(2).map(\.canonicalID)))
+        model.searchQuery = ""
+        model.deferTask(taskID: items[0].canonicalID, at: base)
+        await model.flushPendingWrites()
+
+        model.refresh(userInitiated: false)
+        for _ in 0..<2_000 where model.isRefreshing { try await Task.sleep(for: .milliseconds(1)) }
+        let updated = try #require(model.tasks.first { $0.id == items[0].canonicalID })
+        #expect(updated.lifecycle == .idle)
+        #expect(updated.attention?.deepLinkURL == activity.deepLinkURL)
+        #expect(model.adapterErrors[sourceIDs[2]] != nil)
+        #expect(model.tasks.first { $0.id == items[1].canonicalID }?.lifecycle == (complete ? .done : .idle))
+        #expect(model.tasks.first { $0.id == items[1].canonicalID }?.remoteState == .open)
+        #expect(model.tasks.first { $0.id == items[2].canonicalID }?.lifecycle == .done)
+        model.acknowledgeAttention(taskID: updated.id)
+        await model.flushPendingWrites()
+        model.refresh(userInitiated: false)
+        for _ in 0..<2_000 where model.isRefreshing { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(model.tasks.first { $0.id == updated.id }?.attention == nil)
+        let persisted = try await store.loadTasks()
+        #expect(persisted.first { $0.id == updated.id }?.attention == nil)
+    }
+
+    @Test(arguments: ["unAct", "defer", "forget"], [false, true])
+    func retainsRemoteActivityDuringConcurrentLocalCommands(command: String, closed: Bool) async throws {
+        let base = Date(timeIntervalSince1970: 1_780_000_000)
+        let store = try PausingSaveGraphStore()
+        let item = testRemoteItem(updatedAt: base)
+        try await store.saveTransition(AutodoStateMachine.seedRemoteTask(from: item, isInitialBaseline: true, at: base))
+        let model = GADHDAppModel(
+            manifestStore: MemoryManifestStore(manifest: .initial), graphStore: store,
+            accountSession: StubAccountSession(), githubClient: DelayedGitHubClient(items: []),
+            adoSession: StubAzureDevOpsSession(), workspaceLauncher: StubWorkspaceLauncher()
+        )
+        await model.loadGraphState()
+        model.act(taskID: item.canonicalID, launchContext: false, at: base)
+        await model.flushPendingWrites()
+        await store.armPauseOnNextSave()
+        let activity = RemoteActivity(
+            externalEventID: "new-reply", kind: .comment, actorLogin: "peer", actorKind: .human,
+            occurredAt: base.addingTimeInterval(600), deepLinkURL: item.url, preview: "New update"
+        )
+        let ingestion = Task {
+            try await model.ingestExternalSignals([closed
+                ? .closedUpstream(taskID: item.canonicalID, state: .closed, occurredAt: activity.occurredAt)
+                : .humanActivity(taskID: item.canonicalID, sourceID: "github", activity: activity)
+            ])
+        }
+        await store.waitUntilSavePaused()
+        switch command {
+        case "unAct": model.unAct(taskID: item.canonicalID, at: base.addingTimeInterval(600))
+        case "defer": model.deferTask(taskID: item.canonicalID, at: base.addingTimeInterval(600))
+        default: model.forgetTask(taskID: item.canonicalID, at: base.addingTimeInterval(600))
+        }
+        await store.resumePausedSave()
+        _ = try await ingestion.value
+        await model.flushPendingWrites()
+        let live = try #require(model.tasks.first)
+        #expect(live.totalWorkSeconds == 600)
+        #expect(live.sessionCount == 1)
+        #expect(live.lifecycle == (command == "forget" ? .forgotten : closed ? .done : .idle))
+        #expect((live.attention != nil) == (command != "forget" && !closed))
+        if !closed { #expect(live.latestActivity?.preview == "New update") }
+        #expect(try await store.loadTasks().first == live)
+        #expect(try await store.sessionHistory(forTaskID: live.id).contains { $0.durationSeconds == 600 })
+    }
+
+    @Test
+    func presentsAReadyAdapterWhileAnotherAdapterWaits() async throws {
+        let now = Date()
+        let item = NormalizedWorkItem(
+            canonicalID: "external:ready", sourceID: "mail:ready", kind: .issue, remoteState: .open,
+            number: nil, title: "Ready work", url: nil, repositoryKey: nil, organization: nil,
+            roles: [], labels: [], people: [], parent: nil, remoteUpdatedAt: now, createdAt: now, wasHydrated: true
+        )
+        let ready = ScriptedSourceAdapter(sourceID: item.sourceID, batches: [
+            SourceSyncBatch(signals: [.upsertItem(item)], openCanonicalIDs: [item.canonicalID], isCompleteOpenSnapshot: true)
+        ])
+        let waiting = ScriptedSourceAdapter(sourceID: "files:waiting", batches: [
+            SourceSyncBatch(signals: [], openCanonicalIDs: [], isCompleteOpenSnapshot: true)
+        ], pausePolling: true)
+        let model = GADHDAppModel(
+            manifestStore: MemoryManifestStore(manifest: .initial), graphStore: try makeMemoryGraphStore(),
+            accountSession: StubAccountSession(), githubClient: DelayedGitHubClient(items: []),
+            adoSession: StubAzureDevOpsSession(), workspaceLauncher: StubWorkspaceLauncher(),
+            sourceAdapters: [ready, waiting]
+        )
+        model.refresh(userInitiated: false)
+        for _ in 0..<2_000 where model.tasks.isEmpty { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(model.presentation.displayedItems.first?.id == item.canonicalID)
+        #expect(model.isRefreshing)
+        await waiting.resumePolling()
+        for _ in 0..<2_000 where model.isRefreshing { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(!model.isRefreshing)
+    }
+
+    @Test
+    func keepsCommittedAttentionWhenANewerRefreshStartsDuringTheSave() async throws {
+        let base = Date(timeIntervalSince1970: 1_780_000_000)
+        let store = try PausingSaveGraphStore()
+        let item = testRemoteItem(updatedAt: base)
+        try await store.saveTransition(AutodoStateMachine.seedRemoteTask(from: item, isInitialBaseline: true, at: base))
+        let activity = RemoteActivity(
+            externalEventID: "overlapping-refresh", kind: .comment, actorLogin: "peer", actorKind: .human,
+            occurredAt: base.addingTimeInterval(60), deepLinkURL: item.url, preview: "Please review"
+        )
+        let account = testAccount()
+        let model = GADHDAppModel(
+            manifestStore: MemoryManifestStore(manifest: AppManifest(githubAccount: account)),
+            graphStore: store, accountSession: StubAccountSession(account: account),
+            githubClient: DelayedGitHubClient(
+                items: [testRemoteItem(updatedAt: activity.occurredAt, latestActivity: activity)],
+                delayNanoseconds: 1_000_000
+            ),
+            adoSession: StubAzureDevOpsSession(), workspaceLauncher: StubWorkspaceLauncher()
+        )
+        await model.loadGraphState()
+        await store.armPauseOnNextSave()
+        model.refresh(userInitiated: false)
+        await store.waitUntilSavePaused()
+        model.refresh(userInitiated: false)
+        await store.resumePausedSave()
+        for _ in 0..<2_000 where model.isRefreshing { try await Task.sleep(for: .milliseconds(1)) }
+        #expect(!model.isRefreshing)
+        #expect(model.tasks.first?.attention?.externalEventID == activity.externalEventID)
+        #expect(try await store.loadTasks().first?.attention?.externalEventID == activity.externalEventID)
+    }
+
+    @Test(arguments: [-60.0, 60.0])
+    func comparesDelayedBaselineCommentsWithTheStoredCutoff(offset: TimeInterval) async throws {
+        let base = Date(timeIntervalSince1970: 1_780_000_000)
+        let store = try makeMemoryGraphStore()
+        var task = testWorkTask(updatedAt: base)
+        task.needsBaselineHydration = true
+        task.baselineActivityCutoffAt = base
+        task.hydratedRemoteUpdatedAt = nil
+        try await store.saveTransition(AutodoTransitionOutput(
+            task: task, sealedLines: [], createdLines: [], supersededEdges: [], graphEvents: []
+        ))
+        let activity = RemoteActivity(
+            externalEventID: "delayed-comment", kind: .comment, actorLogin: "peer", actorKind: .human,
+            occurredAt: base.addingTimeInterval(offset), deepLinkURL: task.url!, preview: "Comment"
+        )
+        let model = GADHDAppModel(
+            manifestStore: MemoryManifestStore(manifest: AppManifest(githubAccount: testAccount())),
+            graphStore: store, accountSession: StubAccountSession(account: testAccount()),
+            githubClient: DelayedGitHubClient(items: [
+                testRemoteItem(updatedAt: base.addingTimeInterval(120), latestActivity: activity)
+            ]),
+            adoSession: StubAzureDevOpsSession(), workspaceLauncher: StubWorkspaceLauncher()
+        )
+        await model.loadGraphState()
+        model.refresh(userInitiated: false)
+        for _ in 0..<2_000 where model.isRefreshing { try await Task.sleep(for: .milliseconds(1)) }
+        let updated = try #require(model.tasks.first)
+        #expect(!updated.needsBaselineHydration)
+        #expect((updated.attention != nil) == (offset > 0))
+        #expect(try await store.loadTasks().first == updated)
+    }
+
+    @Test
+    func keepsRelevantWorkAboveAThousandStoredItems() async throws {
+        let base = Date(timeIntervalSince1970: 1_780_000_000)
+        let store = try makeMemoryGraphStore()
+        let seeds = (0..<1_000).map { index in
+            AutodoStateMachine.seedRemoteTask(
+                from: testRemoteItem(id: "gh:\(index)", number: index, updatedAt: base.addingTimeInterval(Double(index))),
+                isInitialBaseline: true, at: base
+            )
+        }
+        try await store.saveTransitions(seeds)
+        let model = GADHDAppModel(
+            manifestStore: MemoryManifestStore(manifest: .initial), graphStore: store,
+            accountSession: StubAccountSession(), githubClient: DelayedGitHubClient(items: []),
+            adoSession: StubAzureDevOpsSession(), workspaceLauncher: StubWorkspaceLauncher()
+        )
+        await model.loadGraphState()
+        model.act(taskID: "gh:0", launchContext: false, at: base.addingTimeInterval(2_000))
+        model.act(taskID: "gh:1", launchContext: false, at: base.addingTimeInterval(2_060))
+        model.forgetTask(taskID: "gh:3")
+        let signals = ["gh:2", "gh:3"].map { taskID in
+            SourceSignal.humanActivity(
+                taskID: taskID, sourceID: "github",
+                activity: RemoteActivity(
+                    externalEventID: "comment:\(taskID)", kind: .comment, actorLogin: "peer", actorKind: .human,
+                    occurredAt: base.addingTimeInterval(2_120), deepLinkURL: URL(string: "https://example.com/comment")!,
+                    preview: "Please check"
+                )
+            )
+        }
+        _ = try await model.ingestExternalSignals(signals)
+        await model.flushPendingWrites()
+        #expect(model.presentation.orderedVisibleItems(pinnedIDs: [], focusOnly: false).prefix(3).map(\.id)
+                == ["gh:1", "gh:2", "gh:0"])
+        #expect(model.forgottenTasks.first?.id == "gh:3")
+        #expect(model.forgottenTasks.first?.attention == nil)
+        let persisted = try await store.loadTasks()
+        #expect(persisted.count == 1_000)
+        #expect(persisted.first { $0.id == "gh:0" }?.totalWorkSeconds == 60)
+        #expect(persisted.first { $0.id == "gh:2" }?.attention != nil)
+        #expect(persisted.first { $0.id == "gh:3" }?.lifecycle == .forgotten)
+    }
+
     @Test
     func f1_preservesConcurrentLocalActDuringSuspendedSyncCommit() async throws {
         let store = try PausingSaveGraphStore()
@@ -161,6 +429,35 @@ struct NegotiatedFixesTests {
         #expect(model.actingTask?.id == item.canonicalID)
         let persisted = try await store.loadTasks()
         #expect(persisted.first { $0.id == item.canonicalID }?.lifecycle == .acting)
+    }
+
+    private actor ScriptedSourceAdapter: WorkSourceAdapter {
+        let descriptor: SourceDescriptor
+        private var batches: [SourceSyncBatch]
+        private var pausePolling: Bool
+        private var continuation: CheckedContinuation<Void, Never>?
+
+        init(sourceID: String, batches: [SourceSyncBatch], pausePolling: Bool = false) {
+            descriptor = SourceDescriptor(sourceID: sourceID, displayName: sourceID, shortBadge: "Test", capabilities: [.poll])
+            self.batches = batches
+            self.pausePolling = pausePolling
+        }
+
+        func poll(watermarks: [String: Date], knownExternalEventIDs: Set<String>) async throws -> SourceSyncBatch {
+            if pausePolling {
+                await withCheckedContinuation { continuation = $0 }
+            }
+            if batches.count > 1 { return batches.removeFirst() }
+            return batches[0]
+        }
+
+        func resumePolling() {
+            pausePolling = false
+            continuation?.resume()
+            continuation = nil
+        }
+
+        nonisolated func signalStream() -> AsyncStream<SourceSignal>? { nil }
     }
 
     @Test

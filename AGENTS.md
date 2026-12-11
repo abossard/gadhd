@@ -17,6 +17,7 @@ GADHD is a local macOS menu-bar app that gives one calm view of assigned GitHub 
 
 ## Route
 
+- Work on `main` only. Do not create branches or worktrees.
 - Start product work at [stages/01_design/CONTEXT.md](stages/01_design/CONTEXT.md).
 - Build only after the design check passes.
 - Do not advance a stage while its check fails.

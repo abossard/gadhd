@@ -93,6 +93,17 @@ protocol WorkSourceAdapter: Sendable {
     func signalStream() -> AsyncStream<SourceSignal>?
 }
 
+enum SourceAdapterError: LocalizedError {
+    case invalidBatch(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidBatch(let sourceID):
+            return "The adapter returned an invalid batch for \(sourceID)."
+        }
+    }
+}
+
 // MARK: - DEFER Scheduling
 
 /// Draws the delay for one `DEFER` action. `AutodoStateMachine` never reads a clock or a random source.

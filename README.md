@@ -1,147 +1,110 @@
 # GADHD
 
-GADHD is a native macOS 26 menu-bar app that collects work into one calm stream.
+Work in small steps without clearing your whole backlog.
+GADHD is a native menu-bar app for macOS 26.
+It gathers GitHub issues, GitHub pull requests, Azure DevOps pull requests, and personal ideas in one calm list.
+AutoDo keeps active work, new human activity, and recent work at the top.
 
-## What works today
-
-The current Swift 6 app runs locally on macOS 26 with zero external packages.
-
-- Connects your active GitHub CLI account and stores its token in macOS Keychain.
-- Connects Azure DevOps organizations through `az login` without changing your active subscription.
-- Syncs GitHub assigned issues, GitHub pull requests, and Azure DevOps pull requests.
-- Captures personal ideas with inline `#tag` and `@person` tokens (`⌘N`).
-- Undoes and redoes your last 100 actions (`⌘Z`, `⇧⌘Z`). The History view lists each step. Click a step to jump to it.
-- Runs the five-state Autodo engine (`Idle`, `Acting`, `Deferred`, `Forgotten`, `Done`) stored in a local SQLite3 graph (`graph.sqlite`).
-- Exposes three low-cognitive item actions (`ACT`, `DEFER`, `FORGET`) plus implicit `UN-ACT` and `DONE` on the active item.
-- Opens confirmed `WorkspaceBinding` tools (webpage, VS Code folder, and optional terminal command) when you select `ACT`.
-- Computes one bounded `deferUntil` timestamp on `DEFER` and wakes items on timer expiry or remote changes.
-- Hides `Forgotten` items silently until you restore them from the Forgotten archive.
-- Records every user touch (`InteractionLedger`) and displays calm daily progress (`Today 42m · 5 touched`) with zero guilt badges.
-- Accepts external events on `127.0.0.1` (`POST /v1/signals`, `POST /v1/events`, `GET /v1/tasks`, `GET /v1/health`) with browser CSRF and DNS rebinding protection.
-- Supports exchangeable databases and test startup flags (`--db-path`, `--manifest-path`, `--api-port`, `--disable-remote-sync`).
-- Filters locally by source, kind, role, state, organization, repository, issue type, and label with `⌘F` search and **Right Now** focus.
-
-## Next pluggable adapters
-
-The `WorkSourceAdapter` (`SourceSignal`) contract is ready for more local and cloud sources without changes to the engine or UI.
-Read the full specification in [docs/autodo-interaction-spec.md](docs/autodo-interaction-spec.md) and API guide in [docs/local-event-api.md](docs/local-event-api.md).
-
-- **Mail (`MailSourceAdapter`):** Read-only Graph API or IMAP adapter.
-- **Local files (`LocalFilesSourceAdapter`):** `FSEvents` watcher on user-selected folders with security-scoped bookmarks.
-- **Notifications (`NotificationBridgeAdapter`):** Push signals from Apple Shortcuts or local CLI hooks via `POST /v1/signals`.
-
-### Pluggable sources to Autodo stream
+## How AutoDo works
 
 ```mermaid
 flowchart LR
-    GH["GitHub<br/>Issues and PRs"]
-    ADO["Azure DevOps<br/>Active PRs"]
-    IDEAS["Local ideas<br/>Quick capture"]
-    MAIL["Mail (pluggable)<br/>Graph or IMAP"]
-    FILES["Local files (pluggable)<br/>FSEvents"]
-    NOTIF["Local bridges (pluggable)<br/>Shortcuts or webhooks"]
+    GH["GitHub<br/>Issues and pull requests"]
+    ADO["Azure DevOps<br/>Pull requests"]
+    IDEAS["Personal ideas<br/>In-app notes"]
+    EXT["More sources<br/>Polling adapters or<br/>local event bridges"]
 
-    ADAPTER["WorkSourceAdapter<br/>SourceSignal: upsert, activity,<br/>status, closed"]
-    CORE["Autodo FSM and SQLite graph<br/>Pure transitions, deferUntil,<br/>InteractionLedger"]
-    UI["Calm 3-action stream<br/>Idle: ACT, DEFER, FORGET<br/>Acting: DONE, DEFER, UN-ACT"]
+    LOCAL["Local workspace<br/>Cached items, filters,<br/>and undo history"]
+    LIST["Menu-bar stream<br/>One active item,<br/>replies, and recent work"]
 
-    GH --> ADAPTER
-    ADO --> ADAPTER
-    IDEAS --> ADAPTER
-    MAIL -.-> ADAPTER
-    FILES -.-> ADAPTER
-    NOTIF -.-> ADAPTER
-    ADAPTER --> CORE
-    CORE --> UI
+    GH --> LOCAL
+    ADO --> LOCAL
+    IDEAS --> LOCAL
+    EXT -.-> LOCAL
+    LOCAL --> LIST
 
-    classDef current fill:#1e293b,stroke:#94a3b8,stroke-width:1.5px,color:#ffffff;
-    classDef future fill:#27272a,stroke:#a1a1aa,stroke-width:1.5px,stroke-dasharray:4 3,color:#f4f4f5;
-    classDef contract fill:#0f766e,stroke:#5eead4,stroke-width:1.5px,color:#ffffff;
-    classDef core fill:#1d4ed8,stroke:#93c5fd,stroke-width:2px,color:#ffffff;
-    classDef surface fill:#047857,stroke:#6ee7b7,stroke-width:1.5px,color:#ffffff;
+    classDef builtin fill:#1E293B,stroke:#64748B,stroke-width:1.5px,color:#F8FAFC;
+    classDef extension fill:#1E1B4B,stroke:#818CF8,stroke-width:1.5px,stroke-dasharray:4 3,color:#F8FAFC;
+    classDef core fill:#0F2942,stroke:#38BDF8,stroke-width:2px,color:#F8FAFC;
+    classDef surface fill:#2E1A59,stroke:#A78BFA,stroke-width:2px,color:#F8FAFC;
 
-    class GH,ADO,IDEAS current;
-    class MAIL,FILES,NOTIF future;
-    class ADAPTER contract;
-    class CORE core;
-    class UI surface;
+    class GH,ADO,IDEAS builtin;
+    class EXT extension;
+    class LOCAL core;
+    class LIST surface;
 ```
 
-### Autodo state and action flow
+- **`ACT`:** Start one item now. When you select `ACT` on a new item, GADHD pauses the previous item and keeps it near the top.
+- **`DEFER`:** Set an item aside for later. It returns when the delay ends, or sooner when a person replies or changes the item.
+- **`FORGET`:** Hide an item silently. Remote comments, status updates, and reopened items stay quiet until you restore the item.
+- **Calm progress:** Finish an item with `DONE`, or undo and redo your last 100 actions. GADHD records every choice as equal progress, with no overdue badges or red counters.
+- **Quiet imports and local search:** Initial imports stay quiet so older comments do not move items to the top. Rich GitHub-style filters accept phrases, exclusions, and field qualifiers without remote requests.
+- **More sources:** You can add polling adapters for other sources without changes to core behavior or item buttons.
+
+## Four-part design
+
+This table shows four parts of the design: providers, large collections, local filters, and attention.
+It is not the full 16-requirement matrix.
+
+| What the app must do | Source intake | Fetch schedule | Local filters | Attention order |
+|---|:---:|:---:|:---:|:---:|
+| **Add new providers** | ● | · | · | · |
+| **Read large collections** | ● | ● | · | · |
+| **Filter cached work** | ● | ● | ● | · |
+| **Return relevant work to attention** | ● | ● | ● | ● |
+
+A filled `●` mark means that this part can change the result in that row.
+A `·` mark means that this part does not change that result.
+Read the columns from left to right.
+A change to a later part does not change an earlier goal.
 
 ```mermaid
-flowchart TD
-    IDLE["Idle<br/>Actions: ACT, DEFER, FORGET"]
-    ACTING["Acting (single active item)<br/>Actions: DONE, DEFER, implicit UN-ACT"]
-    DEFERRED["Deferred<br/>Stored deferUntil in SQLite"]
-    FORGOTTEN["Forgotten<br/>Silent archive view"]
-    DONE["Done<br/>Completed or closed upstream"]
+flowchart LR
+    S1["1. Source intake"] --> S2["2. Fetch schedule"] --> S3["3. Local filters"] --> S4["4. Attention order"]
 
-    IDLE -->|"ACT"| ACTING
-    ACTING -->|"Implicit UN-ACT<br/>ACT on another item"| IDLE
-    IDLE -->|"DEFER<br/>One bounded delay"| DEFERRED
-    ACTING -->|"DEFER<br/>Seals session"| DEFERRED
-    DEFERRED -->|"deferUntil expires<br/>or remote change"| IDLE
-    IDLE -->|"FORGET"| FORGOTTEN
-    FORGOTTEN -->|"UNFORGET<br/>Explicit restore"| IDLE
-    ACTING -->|"DONE"| DONE
-    DONE -->|"REOPEN"| IDLE
+    classDef step1 fill:#0F2942,stroke:#38BDF8,stroke-width:1.5px,color:#F8FAFC;
+    classDef step2 fill:#162A52,stroke:#60A5FA,stroke-width:1.5px,color:#F8FAFC;
+    classDef step3 fill:#232056,stroke:#818CF8,stroke-width:1.5px,color:#F8FAFC;
+    classDef step4 fill:#2E1A59,stroke:#A78BFA,stroke-width:2px,color:#F8FAFC;
 
-    classDef idle fill:#1e293b,stroke:#94a3b8,stroke-width:1.5px,color:#ffffff;
-    classDef acting fill:#1d4ed8,stroke:#93c5fd,stroke-width:2px,color:#ffffff;
-    classDef deferred fill:#92400e,stroke:#fbbf24,stroke-width:1.5px,color:#ffffff;
-    classDef forgotten fill:#27272a,stroke:#a1a1aa,stroke-width:1.5px,color:#f4f4f5;
-    classDef done fill:#047857,stroke:#6ee7b7,stroke-width:1.5px,color:#ffffff;
-
-    class IDLE idle;
-    class ACTING acting;
-    class DEFERRED deferred;
-    class FORGOTTEN forgotten;
-    class DONE done;
+    class S1 step1;
+    class S2 step2;
+    class S3 step3;
+    class S4 step4;
 ```
 
-### Action reference
+Read the [full design matrix for all 16 requirements](_shared/requirements.md).
 
-Every interaction records a touch in the local ledger and carries equal visual weight.
-GADHD never displays overdue badges, red guilt counters, or completion percentages.
+## Quick start
 
-| Action | Available on | What it does | Why it counts as progress |
-|---|---|---|---|
-| `ACT` | Non-active items | Starts the item, runs implicit `UN-ACT` on any prior active item, and opens confirmed `WorkspaceBinding` tools. | Records an `act` touch and starts tracked work time. |
-| `UN-ACT` | Implicit on `Acting` | Runs when you choose `ACT` on another item, seals elapsed time, and returns the prior item to the top of the stream. | Records an `un_act` touch and keeps partial work ready without penalty. |
-| `DEFER` | `Idle` and `Acting` | Stores one bounded random `deferUntil` in SQLite, hides the item until the timer expires, and wakes it on remote changes. | Records a `defer` touch as an intentional choice to protect focus. |
-| `FORGET` | Non-active items | Moves the item to the silent Forgotten archive where remote comments and status changes stay quiet until `UNFORGET`. | Records a `forget` touch as deliberate scope cleanup. |
-| `DONE` | `Acting` and open items | Seals any open session, clears active attention, and moves the item out of the open stream. | Records a `done` touch and preserves full graph history. |
+### Prerequisites
 
-## Setup
+- macOS 26 or later
+- Xcode with `xcodebuild`
+- `xcodegen`
+- GitHub CLI (`gh`)
+- Azure CLI (`az`), optional for Azure DevOps pull requests
 
-1. Run `gh auth login` for GitHub and `az login` for Azure DevOps.
-2. Run `./scripts/run-unsigned.sh --connect-github-cli`.
-3. Open **Settings -> Azure DevOps** to connect detected or custom organizations (for example `my-org`).
+### Run the app
 
-For later launches, run `./scripts/run-unsigned.sh`.
+1. Sign in to GitHub with `gh auth login`.
+2. Sign in to Azure with `az login` if you use Azure DevOps.
+3. Run `./scripts/run-unsigned.sh --connect-github-cli` to build and start the app.
+4. Open **Settings** to connect Azure DevOps organizations if you use them.
+5. Run `./scripts/run-unsigned.sh` for later launches.
 
-## Build and test
+## Limits and privacy
 
-1. Run `xcodegen generate --spec project.yml`.
-2. Build or run the `GADHD` scheme in Xcode 27.2 or later (macOS 26.0+, Swift 6).
-3. Run the `GADHDTests` target.
+GADHD sends only read requests to GitHub and Azure DevOps.
+Your work list, session history, and filters stay on your Mac.
+Credentials stay in macOS Keychain or Azure CLI.
+Periodic refresh stays off by default.
+GADHD updates when you refresh and does not run in real time.
 
-## Design
-
-- [docs/autodo-interaction-spec.md](docs/autodo-interaction-spec.md) defines the five-state Autodo model and pluggable `WorkSourceAdapter` contract.
-- [docs/local-event-api.md](docs/local-event-api.md) defines the loopback JSON API and the launch options.
-- [GLOSSARY.md](GLOSSARY.md) defines the product terms.
-- [_shared/requirements.md](_shared/requirements.md) holds the confirmed requirements and verified Axiomatic design matrix.
-- [_shared/architecture.md](_shared/architecture.md) holds the module and state rules.
-- [docs/adhd-ux-research.md](docs/adhd-ux-research.md) records the attention-safe UX findings.
-- [docs/adhd-visual-design-research.md](docs/adhd-visual-design-research.md) records the visual ergonomics and typography research.
-
-## Data and claims
-
-Task state, session history, and filters stay on the Mac in `~/Library/Application Support/com.abossard.GADHD/`.
-Tokens stay in macOS Keychain or Azure CLI.
-GADHD sends read-only requests to GitHub.com and `dev.azure.com`.
+Each GitHub search stops at 1,000 results.
+GADHD does not fetch all older GitHub comments.
+Azure DevOps queries also have page limits and comment limits.
+When a snapshot is incomplete, GADHD keeps existing items instead of removing them.
 
 GADHD is a tool for organizing work.
 It does not diagnose, treat, or improve ADHD.

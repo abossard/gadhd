@@ -132,6 +132,7 @@ struct UndoStepPatch: Equatable, Sendable {
         restored.lastOtherActivityAt = live.lastOtherActivityAt
         restored.lastOtherActorLogin = live.lastOtherActorLogin
         restored.needsBaselineHydration = live.needsBaselineHydration
+        restored.baselineActivityCutoffAt = live.baselineActivityCutoffAt
         restored.roles = live.roles
         restored.reviewStatus = live.reviewStatus
         restored.labels = live.labels

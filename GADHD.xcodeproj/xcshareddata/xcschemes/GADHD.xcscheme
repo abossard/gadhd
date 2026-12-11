@@ -51,6 +51,17 @@
                ReferencedContainer = "container:GADHD.xcodeproj">
             </BuildableReference>
          </TestableReference>
+         <TestableReference
+            skipped = "NO"
+            parallelizable = "NO">
+            <BuildableReference
+               BuildableIdentifier = "primary"
+               BlueprintIdentifier = "39DF997EFC5FB3A6150DECEF"
+               BuildableName = "GADHDUITests.xctest"
+               BlueprintName = "GADHDUITests"
+               ReferencedContainer = "container:GADHD.xcodeproj">
+            </BuildableReference>
+         </TestableReference>
       </Testables>
       <CommandLineArguments>
       </CommandLineArguments>

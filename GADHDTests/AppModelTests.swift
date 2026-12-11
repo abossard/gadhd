@@ -382,6 +382,110 @@ struct AssignedItemFilterTests {
     }
 }
 
+@Suite("Assigned item search")
+@MainActor
+struct AssignedItemSearchTests {
+    @Test(arguments: SearchQueryCase.allCases)
+    func appliesSearchToStoredTasksWithoutNetworkOrAccountChanges(_ testCase: SearchQueryCase) async throws {
+        let base = Date(timeIntervalSince1970: 1_780_000_000)
+        let store = try makeMemoryGraphStore()
+
+        func storedRemote(_ item: RemoteWorkItem, people: [String]) -> AutodoTransitionOutput {
+            let seeded = AutodoStateMachine.seedRemoteTask(
+                from: item,
+                isInitialBaseline: true,
+                at: item.remoteUpdatedAt
+            )
+            var task = seeded.task
+            task.people = people
+            return AutodoTransitionOutput(
+                task: task,
+                sealedLines: seeded.sealedLines,
+                createdLines: seeded.createdLines,
+                supersededEdges: seeded.supersededEdges,
+                graphEvents: seeded.graphEvents
+            )
+        }
+
+        let issue = storedRemote(
+            testRemoteItem(
+                id: "gh:issue:acme/widgets#42",
+                owner: "Acme",
+                repoName: "Widgets",
+                number: 42,
+                title: SearchQueryCase.issueTitle,
+                labels: ["urgent", "Needs Triage"],
+                issueType: "Bug",
+                updatedAt: base
+            ),
+            people: ["octocat", "Maya"]
+        )
+        let pullRequest = storedRemote(
+            testRemoteItem(
+                id: "gh:pr:acme/api#84",
+                kind: .pullRequest,
+                owner: "Acme",
+                repoName: "API",
+                state: .merged,
+                number: 84,
+                title: SearchQueryCase.pullRequestTitle,
+                roles: [.authored],
+                labels: ["release"],
+                issueType: nil,
+                updatedAt: base.addingTimeInterval(1)
+            ),
+            people: ["octocat", "bob"]
+        )
+        let adoPullRequest = storedRemote(
+            testRemoteItem(
+                id: "ado:example-org/service/pr/17",
+                source: .azureDevOps,
+                kind: .pullRequest,
+                owner: "example-org",
+                repoName: "Service",
+                state: .closed,
+                number: 17,
+                title: SearchQueryCase.adoTitle,
+                roles: [.reviewer],
+                labels: ["platform"],
+                issueType: nil,
+                updatedAt: base.addingTimeInterval(2)
+            ),
+            people: ["carol"]
+        )
+        let idea = AutodoStateMachine.createLocalIdea(
+            title: SearchQueryCase.ideaTitle,
+            at: base.addingTimeInterval(3)
+        )
+
+        try await store.saveTransitions([issue, pullRequest, adoPullRequest, idea])
+
+        let accountSession = StubAccountSession()
+        let githubClient = AuthenticationRetryGitHubClient(items: [])
+        let adoSession = StubAzureDevOpsSession()
+        let model = GADHDAppModel(
+            manifestStore: MemoryManifestStore(
+                manifest: AppManifest(filters: AssignedItemFilters(state: .all))
+            ),
+            graphStore: store,
+            accountSession: accountSession,
+            githubClient: githubClient,
+            adoSession: adoSession
+        )
+
+        await model.loadGraphState()
+        model.searchQuery = testCase.query
+
+        #expect(Set(model.visibleTasks.map(\.title)) == testCase.expectedTitles)
+        #expect(model.githubAccount == nil)
+        #expect(model.adoOrganizations.isEmpty)
+        #expect(accountSession.connectCount == 0)
+        #expect(accountSession.reconnectCount == 0)
+        #expect(adoSession.syncCalls.isEmpty)
+        #expect(await githubClient.numberOfReads() == 0)
+    }
+}
+
 @Suite("Manifest migration")
 struct ManifestMigrationTests {
     @Test
@@ -525,6 +629,87 @@ enum FilterCase: CaseIterable, Sendable {
         switch self {
         case .allAssigned, .sourceMatch, .roleMatch, .organization, .labels: return true
         case .sourceMismatch, .roleMismatch, .closedState: return false
+        }
+    }
+}
+
+enum SearchQueryCase: CaseIterable, Sendable {
+    case ordinaryText
+    case quotedPhrase
+    case negatedText
+    case negatedPhrase
+    case negatedQualifier
+    case sourceQualifier
+    case organizationQualifier
+    case repositoryQualifier
+    case labelQualifier
+    case typeQualifier
+    case stateQualifier
+    case kindQualifier
+    case roleQualifier
+    case involvesQualifier
+    case numberToken
+    case tagToken
+    case personToken
+    case unknownQualifier
+    case exactQualifierValue
+    case roleDoesNotInferAuthor
+
+    static let issueTitle = "Fix cache invalidation author:octocat"
+    static let pullRequestTitle = "Merge cache worker"
+    static let adoTitle = "Review service deployment"
+    static let ideaTitle = "Plan cache roadmap #planning with @Maya"
+
+    var query: String {
+        switch self {
+        case .ordinaryText: return "cache"
+        case .quotedPhrase: return "\"cache invalidation\""
+        case .negatedText: return "cache -worker"
+        case .negatedPhrase: return "-\"cache worker\""
+        case .negatedQualifier: return "cache -label:urgent"
+        case .sourceQualifier: return "source:github"
+        case .organizationQualifier: return "org:acme"
+        case .repositoryQualifier: return "repo:acme/widgets"
+        case .labelQualifier: return "label:\"Needs Triage\""
+        case .typeQualifier: return "type:bug"
+        case .stateQualifier: return "is:merged"
+        case .kindQualifier: return "is:pr"
+        case .roleQualifier: return "role:authored"
+        case .involvesQualifier: return "involves:maya"
+        case .numberToken: return "#42"
+        case .tagToken: return "#planning"
+        case .personToken: return "@maya"
+        case .unknownQualifier: return "author:octocat"
+        case .exactQualifierValue: return "repo:widgets"
+        case .roleDoesNotInferAuthor: return "role:authored involves:maya"
+        }
+    }
+
+    var expectedTitles: Set<String> {
+        switch self {
+        case .ordinaryText:
+            return [Self.issueTitle, Self.pullRequestTitle, Self.ideaTitle]
+        case .quotedPhrase, .repositoryQualifier, .labelQualifier, .typeQualifier,
+             .numberToken, .unknownQualifier:
+            return [Self.issueTitle]
+        case .negatedText:
+            return [Self.issueTitle, Self.ideaTitle]
+        case .negatedQualifier:
+            return [Self.pullRequestTitle, Self.ideaTitle]
+        case .negatedPhrase:
+            return [Self.issueTitle, Self.adoTitle, Self.ideaTitle]
+        case .sourceQualifier, .organizationQualifier:
+            return [Self.issueTitle, Self.pullRequestTitle]
+        case .stateQualifier, .roleQualifier:
+            return [Self.pullRequestTitle]
+        case .kindQualifier:
+            return [Self.pullRequestTitle, Self.adoTitle]
+        case .involvesQualifier, .personToken:
+            return [Self.issueTitle, Self.ideaTitle]
+        case .tagToken:
+            return [Self.ideaTitle]
+        case .exactQualifierValue, .roleDoesNotInferAuthor:
+            return []
         }
     }
 }
