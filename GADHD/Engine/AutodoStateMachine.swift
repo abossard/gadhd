@@ -42,6 +42,34 @@ struct AutodoGraphEventRecord: Equatable, Sendable {
     let deepLinkURL: URL?
     let summary: String
     let occurredAt: Date
+    let agentID: String?
+    let metaJSON: String?
+
+    init(
+        taskID: String,
+        provider: WorkSource,
+        externalEventID: String?,
+        eventType: String,
+        actorLogin: String?,
+        actorKind: ActorKind,
+        deepLinkURL: URL?,
+        summary: String,
+        occurredAt: Date,
+        agentID: String? = nil,
+        metaJSON: String? = nil
+    ) {
+        self.taskID = taskID
+        self.provider = provider
+        self.externalEventID = externalEventID
+        self.eventType = eventType
+        self.actorLogin = actorLogin
+        self.actorKind = actorKind
+        self.deepLinkURL = deepLinkURL
+        self.summary = summary
+        self.occurredAt = occurredAt
+        self.agentID = agentID
+        self.metaJSON = metaJSON
+    }
 }
 
 struct AutodoTransitionOutput: Equatable, Sendable {
@@ -356,11 +384,12 @@ enum AutodoStateMachine {
     /// Every `(lifecycle, event)` pair has one explicit outcome: a changed task, an unchanged task, or an illegal transition.
     static func transition(
         _ task: WorkTask,
-        on event: AutodoEvent
+        on event: AutodoEvent,
+        actor: CommandActor = .user
     ) -> Result<AutodoTransitionOutput, AutodoTransitionError> {
         // Viewer activity never raises attention, so every state treats it as self-activity.
         if case .remoteHumanActivity(let activity) = event, activity.actorKind == .viewer {
-            return transition(task, on: .remoteSelfActivity(activity))
+            return transition(task, on: .remoteSelfActivity(activity), actor: actor)
         }
 
         let result: Result<AutodoTransitionOutput, AutodoTransitionError>
@@ -376,7 +405,9 @@ enum AutodoStateMachine {
         case .done:
             result = transitionFromDone(task, on: event)
         }
-        return result.map { stampingActivity($0, original: task, event: event) }
+        return result
+            .map { stampingActivity($0, original: task, event: event) }
+            .map { attributing($0, to: actor) }
     }
 
     /// Stamps `lastMyActivityAt` on user/viewer actions and `lastOtherActivityAt` on external human updates.
@@ -438,6 +469,38 @@ enum AutodoStateMachine {
         return max(lhs, rhs)
     }
 
+    private static func attributing(
+        _ output: AutodoTransitionOutput,
+        to actor: CommandActor
+    ) -> AutodoTransitionOutput {
+        guard let agentID = actor.agentID else { return output }
+        let graphEvents = output.graphEvents.map { event in
+            guard event.eventType.hasPrefix(AutodoGraphEventRecord.touchEventPrefix) else {
+                return event
+            }
+            return AutodoGraphEventRecord(
+                taskID: event.taskID,
+                provider: .local,
+                externalEventID: event.externalEventID,
+                eventType: event.eventType,
+                actorLogin: event.actorLogin,
+                actorKind: event.actorKind,
+                deepLinkURL: event.deepLinkURL,
+                summary: event.summary,
+                occurredAt: event.occurredAt,
+                agentID: agentID,
+                metaJSON: event.metaJSON
+            )
+        }
+        return AutodoTransitionOutput(
+            task: output.task,
+            sealedLines: output.sealedLines,
+            createdLines: output.createdLines,
+            supersededEdges: output.supersededEdges,
+            graphEvents: graphEvents
+        )
+    }
+
     // MARK: - Single-Active Batch and Defer Sweep
 
     /// Makes `taskID` the one `acting` task. Every other `acting` task stops first, inside the same batch.
@@ -445,14 +508,15 @@ enum AutodoStateMachine {
     static func act(
         on taskID: String,
         allTasks: [WorkTask],
-        at now: Date
+        at now: Date,
+        actor: CommandActor = .user
     ) -> Result<[AutodoTransitionOutput], AutodoTransitionError> {
         guard let target = allTasks.first(where: { $0.id == taskID }) else {
             return .success([])
         }
 
         let targetOutput: AutodoTransitionOutput
-        switch transition(target, on: .act(at: now)) {
+        switch transition(target, on: .act(at: now), actor: actor) {
         case .success(let output):
             targetOutput = output
         case .failure(let error):
@@ -462,7 +526,7 @@ enum AutodoStateMachine {
         let stoppedOutputs = allTasks.compactMap { task -> AutodoTransitionOutput? in
             guard task.id != taskID,
                   task.lifecycle == .acting,
-                  case .success(let output) = transition(task, on: .unAct(at: now))
+                  case .success(let output) = transition(task, on: .unAct(at: now), actor: actor)
             else {
                 return nil
             }

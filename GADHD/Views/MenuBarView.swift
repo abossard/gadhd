@@ -18,6 +18,11 @@ private enum MenuBarFocusTarget: Hashable {
     case queue
 }
 
+private enum InlineItemDrawerKind: Equatable {
+    case bundle
+    case agent
+}
+
 struct MenuBarView: View {
     @Bindable var model: GADHDAppModel
     private weak var presentation: MenuBarWindowController?
@@ -27,6 +32,10 @@ struct MenuBarView: View {
     @State private var showsQuickIdea: Bool
     @State private var quickIdeaDraft = ""
     @State private var bindingEditorTaskID: String?
+    @State private var inlineDrawerTaskID: String?
+    @State private var inlineDrawerKind = InlineItemDrawerKind.bundle
+    @State private var mergePickerTaskID: String?
+    @State private var openSuggestionPairKey: String?
 
     @FocusState private var focusTarget: MenuBarFocusTarget?
     @Environment(\.dismiss) private var dismiss
@@ -71,7 +80,7 @@ struct MenuBarView: View {
                 }
             }
         }
-        .frame(minWidth: 600, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity)
+        .frame(minWidth: 400, maxWidth: .infinity, minHeight: 420, maxHeight: .infinity)
         .background(GADHDTheme.windowSurface)
         .overlay(alignment: .bottomTrailing) {
             if presentation?.isWindowed == false {
@@ -177,12 +186,21 @@ struct MenuBarView: View {
                 .onKeyPress(.return) {
                     openSelectedItem(in: keyboardItems)
                 }
-                .onKeyPress(characters: CharacterSet(charactersIn: "pPwWaAdDfF")) { press in
+                .onKeyPress(characters: CharacterSet(charactersIn: "pPwWaAdDfFmM")) { press in
                     handleQueueKey(press, in: keyboardItems)
                 }
             }
 
             Divider()
+
+            if let notice = model.mergeUndoNotice {
+                MergeUndoStrip(
+                    notice: notice,
+                    onUndo: { model.undoFromMergeNotice() },
+                    onDismiss: { model.dismissMergeUndoNotice() }
+                )
+                Divider()
+            }
 
             bottomBar(now: now)
         }
@@ -269,7 +287,10 @@ struct MenuBarView: View {
 
             Spacer(minLength: GADHDTheme.Spacing.sm)
 
-            HStack(spacing: GADHDTheme.Spacing.sm) {
+            WrappingFlowLayout(
+                horizontalSpacing: GADHDTheme.Spacing.sm,
+                verticalSpacing: GADHDTheme.Spacing.sm
+            ) {
                 Button {
                     model.undo()
                 } label: {
@@ -361,7 +382,7 @@ struct MenuBarView: View {
                 .help("Settings (⌘,)")
                 .accessibilityLabel("Settings")
             }
-            .fixedSize()
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
     }
 
@@ -529,7 +550,10 @@ struct MenuBarView: View {
         let filterTitle = activeFilterCount > 0 ? "Filter (\(String(activeFilterCount)))" : "Filter"
         let isSearchFocused = focusTarget == .search
 
-        return HStack(spacing: GADHDTheme.Spacing.sm) {
+        return WrappingFlowLayout(
+            horizontalSpacing: GADHDTheme.Spacing.sm,
+            verticalSpacing: GADHDTheme.Spacing.sm
+        ) {
             HStack(spacing: GADHDTheme.Spacing.sm) {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 16, weight: .medium))
@@ -710,6 +734,10 @@ struct MenuBarView: View {
         streamItems: [WorkTask],
         now: Date
     ) -> some View {
+        if let action = model.pendingAgentActions.first {
+            PendingAgentActionStrip(model: model, action: action)
+        }
+
         if model.focusOnlyMode {
             focusOnlyActiveBar
         }
@@ -749,18 +777,25 @@ struct MenuBarView: View {
     // MARK: - Tier 0: Acting Hero Card
 
     private func actingSection(task: WorkTask, now: Date) -> some View {
-        ActingHeroCard(
-            task: task,
-            typeScale: typeScale,
-            scopedOrganization: model.manifest.filters.organization,
-            binding: model.bindingForTask(task),
-            now: max(now, model.clockNow),
-            onDone: { model.finishWork(taskID: task.id) },
-            onDefer: { model.deferTask(taskID: task.id) },
-            onOpenItem: { model.openTask(task, preferCommentLink: false) },
-            onOpenComment: { model.openTask(task, preferCommentLink: true) },
-            onEditBinding: { openBindingEditor(for: task) }
-        )
+        VStack(alignment: .leading, spacing: GADHDTheme.Spacing.sm) {
+            ActingHeroCard(
+                task: task,
+                typeScale: typeScale,
+                scopedOrganization: model.manifest.filters.organization,
+                binding: model.bindingForTask(task),
+                now: max(now, model.clockNow),
+                counts: model.rolledUpItemCounts[task.id] ?? .zero,
+                mergedCount: MergeForest(tasks: model.tasks).members(of: task.id).count,
+                onDone: { model.finishWork(taskID: task.id) },
+                onDefer: { model.deferTask(taskID: task.id) },
+                onOpenItem: { model.openTask(task, preferCommentLink: false) },
+                onOpenComment: { model.openTask(task, preferCommentLink: true) },
+                onEditBinding: { openBindingEditor(for: task) },
+                onOpenAgentActivity: { openItemDrawer(task, kind: .agent) },
+                onOpenBundle: { openItemDrawer(task, kind: .bundle) }
+            )
+            expandedRowDrawers(for: task, now: now)
+        }
         .id(task.id)
     }
 
@@ -788,21 +823,95 @@ struct MenuBarView: View {
 
             VStack(spacing: GADHDTheme.Spacing.sm) {
                 ForEach(items) { task in
-                    SurgedActivityCard(
-                        task: task,
-                        typeScale: typeScale,
-                        scopedOrganization: model.manifest.filters.organization,
-                        now: now,
-                        isSelected: model.selectedItemID == task.id,
-                        onOpenComment: { model.openTask(task, preferCommentLink: true) },
-                        onOpenItem: { model.openTask(task, preferCommentLink: false) },
-                        onAct: { model.act(taskID: task.id) },
-                        onDefer: { model.deferTask(taskID: task.id) },
-                        onForget: { model.forgetTask(taskID: task.id) },
-                        onDismissSurge: { model.acknowledgeAttention(taskID: task.id) }
-                    )
+                    VStack(alignment: .leading, spacing: GADHDTheme.Spacing.sm) {
+                        SurgedActivityCard(
+                            task: task,
+                            typeScale: typeScale,
+                            scopedOrganization: model.manifest.filters.organization,
+                            now: now,
+                            isSelected: model.selectedItemID == task.id,
+                            counts: model.rolledUpItemCounts[task.id] ?? .zero,
+                            mergedCount: MergeForest(tasks: model.tasks).members(of: task.id).count,
+                            onOpenComment: { model.openTask(task, preferCommentLink: true) },
+                            onOpenItem: { model.openTask(task, preferCommentLink: false) },
+                            onAct: { model.act(taskID: task.id) },
+                            onDefer: { model.deferTask(taskID: task.id) },
+                            onForget: { model.forgetTask(taskID: task.id) },
+                            onDismissSurge: { model.acknowledgeAttention(taskID: task.id) },
+                            onOpenMerge: { openMergePicker(for: task) },
+                            onOpenAgentActivity: { openItemDrawer(task, kind: .agent) },
+                            onOpenBundle: { openItemDrawer(task, kind: .bundle) }
+                        )
+                        expandedRowDrawers(for: task, now: now)
+                    }
                     .id(task.id)
                 }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func expandedRowDrawers(for task: WorkTask, now: Date) -> some View {
+        let forest = MergeForest(tasks: model.tasks)
+        let members = model.presentation.memberItems(of: task.id)
+        let suggestion = model.mergeSuggestions.first { $0.itemID == task.id }
+
+        if mergePickerTaskID == task.id {
+            MergePicker(
+                source: task,
+                targets: model.mergeTargets(for: task.id),
+                onMerge: { lead in
+                    model.merge(taskID: task.id, into: lead.id)
+                    mergePickerTaskID = nil
+                },
+                onCancel: {
+                    mergePickerTaskID = nil
+                    focusTarget = .queue
+                }
+            )
+        }
+
+        if openSuggestionPairKey == suggestion?.pairKey,
+           let suggestion,
+           let lead = model.tasks.first(where: { $0.id == suggestion.leadID }),
+           let item = model.tasks.first(where: { $0.id == suggestion.itemID }) {
+            MergeSuggestionDrawer(
+                suggestion: suggestion,
+                item: item,
+                lead: lead,
+                onMerge: {
+                    model.merge(taskID: suggestion.itemID, into: suggestion.leadID)
+                    openSuggestionPairKey = nil
+                },
+                onDismiss: {
+                    model.dismissMergeSuggestion(pairKey: suggestion.pairKey)
+                    openSuggestionPairKey = nil
+                }
+            )
+        }
+
+        if inlineDrawerTaskID == task.id {
+            switch inlineDrawerKind {
+            case .bundle:
+                MergeBundleDrawer(
+                    lead: task,
+                    members: members,
+                    counts: model.itemCounts,
+                    now: now,
+                    onMakeLead: { member in
+                        model.makeLead(memberTaskID: member.id, leadTaskID: forest.root(of: task.id))
+                        inlineDrawerTaskID = nil
+                    },
+                    onRelease: { member in
+                        model.release(taskID: member.id)
+                    }
+                )
+            case .agent:
+                AgentActivityDrawer(
+                    model: model,
+                    items: [task] + members,
+                    now: now
+                )
             }
         }
     }
@@ -915,26 +1024,48 @@ struct MenuBarView: View {
     }
 
     private func taskRow(_ task: WorkTask, isPinned: Bool, isEmphasized: Bool, now: Date) -> some View {
-        WorkTaskRow(
-            task: task,
-            typeScale: typeScale,
-            scopedOrganization: model.manifest.filters.organization,
-            now: now,
-            isSelected: model.selectedItemID == task.id,
-            isPinned: isPinned,
-            isEmphasized: isEmphasized,
-            onAct: { model.act(taskID: task.id) },
-            onDefer: { model.deferTask(taskID: task.id) },
-            onForget: { model.forgetTask(taskID: task.id) },
-            onFinish: { model.finishWork(taskID: task.id) },
-            onReopen: { model.reopenTask(taskID: task.id) },
-            onBindFolder: { openBindingEditor(for: task) },
-            onDeleteIdea: { model.deleteLocalIdea(taskID: task.id) },
-            onOpenItem: { model.openTask(task, preferCommentLink: false) },
-            onOpenComment: { model.openTask(task, preferCommentLink: true) },
-            onTogglePin: { model.togglePin(task.id) },
-            onCopyLink: { copyLink(for: task) }
-        )
+        let forest = MergeForest(tasks: model.tasks)
+        let hiddenMatch = model.hasActiveSearch
+            ? model.searchMatches.first {
+                $0.leadID == task.id && $0.matchedTaskID != task.id
+            }?.task
+            : nil
+        let suggestion = model.mergeSuggestions.first { $0.itemID == task.id }
+
+        return VStack(alignment: .leading, spacing: GADHDTheme.Spacing.sm) {
+            WorkTaskRow(
+                task: task,
+                typeScale: typeScale,
+                scopedOrganization: model.manifest.filters.organization,
+                now: now,
+                isSelected: model.selectedItemID == task.id,
+                isPinned: isPinned,
+                isEmphasized: isEmphasized,
+                counts: model.rolledUpItemCounts[task.id] ?? .zero,
+                mergedCount: forest.members(of: task.id).count,
+                hiddenSearchMatch: hiddenMatch,
+                suggestion: suggestion,
+                onAct: { model.act(taskID: task.id) },
+                onDefer: { model.deferTask(taskID: task.id) },
+                onForget: { model.forgetTask(taskID: task.id) },
+                onFinish: { model.finishWork(taskID: task.id) },
+                onReopen: { model.reopenTask(taskID: task.id) },
+                onBindFolder: { openBindingEditor(for: task) },
+                onDeleteIdea: { model.deleteLocalIdea(taskID: task.id) },
+                onOpenItem: { model.openTask(task, preferCommentLink: false) },
+                onOpenComment: { model.openTask(task, preferCommentLink: true) },
+                onTogglePin: { model.togglePin(task.id) },
+                onCopyLink: { copyLink(for: task) },
+                onOpenMerge: { openMergePicker(for: task) },
+                onOpenBundle: { openItemDrawer(task, kind: .bundle) },
+                onOpenAgentActivity: { openItemDrawer(task, kind: .agent) },
+                onOpenSuggestion: { suggestion in
+                    openSuggestion(suggestion, for: task)
+                }
+            )
+
+            expandedRowDrawers(for: task, now: now)
+        }
         .id(task.id)
     }
 
@@ -959,16 +1090,22 @@ struct MenuBarView: View {
             } else {
                 LazyVStack(spacing: GADHDTheme.Spacing.sm) {
                     ForEach(visibleTasks) { task in
-                        DeferredTaskCard(
-                            task: task,
-                            typeScale: typeScale,
-                            scopedOrganization: model.manifest.filters.organization,
-                            now: now,
-                            onActNow: { model.act(taskID: task.id) },
-                            onForget: { model.forgetTask(taskID: task.id) },
-                            onDone: { model.finishWork(taskID: task.id) },
-                            onOpenItem: { model.openTask(task, preferCommentLink: false) }
-                        )
+                        VStack(alignment: .leading, spacing: GADHDTheme.Spacing.sm) {
+                            DeferredTaskCard(
+                                task: task,
+                                typeScale: typeScale,
+                                scopedOrganization: model.manifest.filters.organization,
+                                now: now,
+                                counts: model.rolledUpItemCounts[task.id] ?? .zero,
+                                onActNow: { model.act(taskID: task.id) },
+                                onForget: { model.forgetTask(taskID: task.id) },
+                                onDone: { model.finishWork(taskID: task.id) },
+                                onOpenItem: { model.openTask(task, preferCommentLink: false) },
+                                onOpenAgentActivity: { openItemDrawer(task, kind: .agent) },
+                                onOpenMerge: { openMergePicker(for: task) }
+                            )
+                            expandedRowDrawers(for: task, now: now)
+                        }
                         .id(task.id)
                     }
                 }
@@ -1409,6 +1546,19 @@ struct MenuBarView: View {
     }
 
     private func handleEscape() -> KeyPress.Result {
+        if mergePickerTaskID != nil {
+            mergePickerTaskID = nil
+            focusTarget = .queue
+            return .handled
+        }
+        if openSuggestionPairKey != nil {
+            openSuggestionPairKey = nil
+            return .handled
+        }
+        if inlineDrawerTaskID != nil {
+            inlineDrawerTaskID = nil
+            return .handled
+        }
         if showsQuickIdea {
             showsQuickIdea = false
             quickIdeaDraft = ""
@@ -1487,6 +1637,8 @@ struct MenuBarView: View {
             return runOnSelectedItem(in: items, advancesSelection: true) { model.deferTask(taskID: $0.id) }
         case "f":
             return runOnSelectedItem(in: items, advancesSelection: true) { model.forgetTask(taskID: $0.id) }
+        case "m":
+            return runOnSelectedItem(in: items) { openMergePicker(for: $0) }
         default:
             return .ignored
         }
@@ -1534,6 +1686,33 @@ struct MenuBarView: View {
         NSApplication.shared.activate()
         openWindow(id: GADHDWindowID.settings)
     }
+
+    private func openMergePicker(for task: WorkTask) {
+        inlineDrawerTaskID = nil
+        openSuggestionPairKey = nil
+        model.selectedItemID = task.id
+        mergePickerTaskID = task.id
+    }
+
+    private func openItemDrawer(_ task: WorkTask, kind: InlineItemDrawerKind) {
+        mergePickerTaskID = nil
+        openSuggestionPairKey = nil
+        if inlineDrawerTaskID == task.id && inlineDrawerKind == kind {
+            inlineDrawerTaskID = nil
+            return
+        }
+        inlineDrawerTaskID = task.id
+        inlineDrawerKind = kind
+    }
+
+    private func openSuggestion(_ suggestion: MergeSuggestion, for task: WorkTask) {
+        inlineDrawerTaskID = nil
+        mergePickerTaskID = nil
+        model.selectedItemID = task.id
+        openSuggestionPairKey = openSuggestionPairKey == suggestion.pairKey
+            ? nil
+            : suggestion.pairKey
+    }
 }
 
 // MARK: - Tier 0: Acting Hero Card (With Inline Attention Alert)
@@ -1544,11 +1723,15 @@ private struct ActingHeroCard: View {
     let scopedOrganization: String?
     let binding: WorkspaceBinding?
     let now: Date
+    let counts: ItemCounts
+    let mergedCount: Int
     let onDone: () -> Void
     let onDefer: () -> Void
     let onOpenItem: () -> Void
     let onOpenComment: () -> Void
     let onEditBinding: () -> Void
+    let onOpenAgentActivity: () -> Void
+    let onOpenBundle: () -> Void
 
     private static let returnToStreamHint = "Choose Act on another item to return this item to the stream."
 
@@ -1580,6 +1763,18 @@ private struct ActingHeroCard: View {
                         .font(typeScale.meta)
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+
+                    if mergedCount > 0 {
+                        Button {
+                            onOpenBundle()
+                        } label: {
+                            Text(verbatim: "+\(mergedCount) merged")
+                                .font(typeScale.metaMedium)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(GADHDTheme.accent)
+                        .accessibilityIdentifier("gadhd-merged-\(task.id)")
+                    }
 
                     TaskActivityStampView(task: task, typeScale: typeScale, now: now)
                 }
@@ -1722,14 +1917,27 @@ private struct ActingHeroCard: View {
             .help("Mark this item done")
 
             Button(action: onDefer) {
-                Label("Defer", systemImage: "clock.arrow.circlepath")
+                Label(countedTitle("Defer", counts.defer), systemImage: "clock.arrow.circlepath")
                     .gadhdButtonLabel(typeScale.buttonLabel)
             }
             .buttonStyle(.bordered)
             .gadhdButtonChrome()
             .help("Defer for later (D). It returns on a timer or when a new comment arrives.")
+            .accessibilityLabel(countAccessibilityLabel("Defer", counts.defer))
+            .accessibilityIdentifier("gadhd-defer-\(task.id)")
 
-            Spacer()
+            if counts.agent > 0 {
+                Button(action: onOpenAgentActivity) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "person.crop.circle")
+                        Text(verbatim: "Agent \(counts.agent)")
+                    }
+                    .font(typeScale.metaMedium)
+                }
+                .buttonStyle(GADHDPillButtonStyle())
+                .accessibilityLabel("Agent activity, \(counts.agent) events")
+                .accessibilityIdentifier("gadhd-agent-count-\(task.id)")
+            }
 
             if task.directCommentURL != nil {
                 Button(action: onOpenComment) {
@@ -1765,6 +1973,14 @@ private struct ActingHeroCard: View {
         }
         return parts.joined(separator: " · ")
     }
+
+    private func countedTitle(_ title: String, _ count: Int) -> String {
+        count > 0 ? "\(title) \(count)" : title
+    }
+
+    private func countAccessibilityLabel(_ title: String, _ count: Int) -> String {
+        count > 0 ? "\(title), \(count) times" : title
+    }
 }
 
 // MARK: - Tier 1: Surged Activity Card (New PR or Issue Comment)
@@ -1775,12 +1991,17 @@ private struct SurgedActivityCard: View {
     let scopedOrganization: String?
     let now: Date
     let isSelected: Bool
+    let counts: ItemCounts
+    let mergedCount: Int
     let onOpenComment: () -> Void
     let onOpenItem: () -> Void
     let onAct: () -> Void
     let onDefer: () -> Void
     let onForget: () -> Void
     let onDismissSurge: () -> Void
+    let onOpenMerge: () -> Void
+    let onOpenAgentActivity: () -> Void
+    let onOpenBundle: () -> Void
 
     @State private var isHovered = false
 
@@ -1829,11 +2050,24 @@ private struct SurgedActivityCard: View {
                             .foregroundStyle(.primary)
                             .lineLimit(3)
                     }
+
+                    if mergedCount > 0 {
+                        Button(action: onOpenBundle) {
+                            Text(verbatim: "+\(mergedCount) merged")
+                                .font(typeScale.metaMedium)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(GADHDTheme.accent)
+                        .accessibilityIdentifier("gadhd-merged-\(task.id)")
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
 
-            HStack(spacing: GADHDTheme.Spacing.sm) {
+            WrappingFlowLayout(
+                horizontalSpacing: GADHDTheme.Spacing.sm,
+                verticalSpacing: GADHDTheme.Spacing.sm
+            ) {
                 Button(action: onOpenComment) {
                     Label(
                         task.directCommentURL != nil ? "Open comment" : "Open item",
@@ -1847,22 +2081,37 @@ private struct SurgedActivityCard: View {
                 .help("Open the comment and mark the activity as seen")
 
                 Button(action: onAct) {
-                    Label("Act", systemImage: "play.fill")
+                    Label(countedTitle("Act", counts.act), systemImage: "play.fill")
                         .gadhdButtonLabel(typeScale.buttonLabel)
                 }
                 .buttonStyle(.bordered)
                 .gadhdButtonChrome()
                 .help("Act and open context (A)")
+                .accessibilityLabel(countAccessibilityLabel("Act", counts.act))
+                .accessibilityIdentifier("gadhd-act-\(task.id)")
 
                 Button(action: onDefer) {
-                    Label("Defer", systemImage: "clock.arrow.circlepath")
+                    Label(countedTitle("Defer", counts.defer), systemImage: "clock.arrow.circlepath")
                         .gadhdButtonLabel(typeScale.buttonLabel)
                 }
                 .buttonStyle(.bordered)
                 .gadhdButtonChrome()
                 .help("Defer for later (D)")
+                .accessibilityLabel(countAccessibilityLabel("Defer", counts.defer))
+                .accessibilityIdentifier("gadhd-defer-\(task.id)")
 
-                Spacer(minLength: GADHDTheme.Spacing.xs)
+                if counts.agent > 0 {
+                    Button(action: onOpenAgentActivity) {
+                        HStack(spacing: 5) {
+                            Image(systemName: "person.crop.circle")
+                            Text(verbatim: "Agent \(counts.agent)")
+                        }
+                        .font(typeScale.metaMedium)
+                    }
+                    .buttonStyle(GADHDPillButtonStyle())
+                    .accessibilityLabel("Agent activity, \(counts.agent) events")
+                    .accessibilityIdentifier("gadhd-agent-count-\(task.id)")
+                }
 
                 Button(action: onDismissSurge) {
                     Label("Seen", systemImage: "checkmark.circle")
@@ -1871,6 +2120,24 @@ private struct SurgedActivityCard: View {
                 .buttonStyle(.bordered)
                 .gadhdButtonChrome()
                 .help("Mark the activity as seen")
+
+                Menu {
+                    Button("Merge into…", systemImage: "arrow.triangle.merge") {
+                        onOpenMerge()
+                    }
+                    if task.url != nil {
+                        Button("Open in browser", systemImage: "arrow.up.right") {
+                            onOpenItem()
+                        }
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .frame(minWidth: 28, minHeight: GADHDTheme.buttonLabelHeight)
+                }
+                .buttonStyle(.bordered)
+                .gadhdButtonChrome()
+                .accessibilityLabel("More actions for \(GitHubTextFormatting.plainTitle(task.title))")
+                .accessibilityIdentifier("gadhd-more-\(task.id)")
             }
             .controlSize(.large)
         }
@@ -1899,11 +2166,20 @@ private struct SurgedActivityCard: View {
             Button("Act (open context)", systemImage: "play.fill") { onAct() }
             Button("Defer for later", systemImage: "clock.arrow.circlepath") { onDefer() }
             Button("Forget (hide)", systemImage: "eye.slash") { onForget() }
+            Button("Merge into…", systemImage: "arrow.triangle.merge") { onOpenMerge() }
 
             Divider()
 
             Button("Mark activity as seen", systemImage: "checkmark.circle") { onDismissSurge() }
         }
+    }
+
+    private func countedTitle(_ title: String, _ count: Int) -> String {
+        count > 0 ? "\(title) \(count)" : title
+    }
+
+    private func countAccessibilityLabel(_ title: String, _ count: Int) -> String {
+        count > 0 ? "\(title), \(count) times" : title
     }
 
     private func commentPreview(for attention: AttentionSignal) -> String {
@@ -1917,7 +2193,7 @@ private struct SurgedActivityCard: View {
 
 // MARK: - Tiers 2 and 3: Task Card (Bounded Card With an Always-Visible Action Bar)
 
-private struct WorkTaskRow: View {
+struct WorkTaskRow: View {
     let task: WorkTask
     let typeScale: GADHDTypeScale
     let scopedOrganization: String?
@@ -1925,6 +2201,10 @@ private struct WorkTaskRow: View {
     let isSelected: Bool
     let isPinned: Bool
     let isEmphasized: Bool
+    let counts: ItemCounts
+    let mergedCount: Int
+    let hiddenSearchMatch: WorkTask?
+    let suggestion: MergeSuggestion?
     let onAct: () -> Void
     let onDefer: () -> Void
     let onForget: () -> Void
@@ -1936,6 +2216,10 @@ private struct WorkTaskRow: View {
     let onOpenComment: () -> Void
     let onTogglePin: () -> Void
     let onCopyLink: () -> Void
+    let onOpenMerge: () -> Void
+    let onOpenBundle: () -> Void
+    let onOpenAgentActivity: () -> Void
+    let onOpenSuggestion: (MergeSuggestion) -> Void
 
     @State private var isHovered = false
 
@@ -1979,6 +2263,28 @@ private struct WorkTaskRow: View {
                     }
 
                     metadataRow
+
+                    if let hiddenSearchMatch {
+                        Text(
+                            verbatim: "\(GitHubTextFormatting.plainTitle(hiddenSearchMatch.title)) · Inside \(GitHubTextFormatting.plainTitle(task.title))"
+                        )
+                        .font(typeScale.meta)
+                        .foregroundStyle(GADHDTheme.accent)
+                        .lineLimit(1)
+                        .accessibilityIdentifier("gadhd-inside-lead-\(task.id)")
+                    }
+
+                    if let suggestion {
+                        Button {
+                            onOpenSuggestion(suggestion)
+                        } label: {
+                            Text("1 match?")
+                                .font(typeScale.metaMedium)
+                        }
+                        .buttonStyle(GADHDPillButtonStyle())
+                        .accessibilityLabel("One possible merge match")
+                        .accessibilityIdentifier("gadhd-merge-suggestion-\(task.id)")
+                    }
                 }
             }
 
@@ -1991,6 +2297,7 @@ private struct WorkTaskRow: View {
         .overlay(cardBorder(cardShape))
         .contentShape(cardShape)
         .onHover { isHovered = $0 }
+        .accessibilityIdentifier("gadhd-item-row-\(task.id)")
         .onTapGesture {
             if task.url != nil {
                 onOpenItem()
@@ -2010,6 +2317,9 @@ private struct WorkTaskRow: View {
 
                 Divider()
 
+                Button("Merge into…", systemImage: "arrow.triangle.merge") {
+                    onOpenMerge()
+                }
                 Button("Bind workspace folder…", systemImage: "folder.badge.plus") { onBindFolder() }
                 Button(isPinned ? "Unpin from Right Now" : "Pin to Right Now", systemImage: isPinned ? "pin.slash" : "pin") {
                     onTogglePin()
@@ -2078,6 +2388,20 @@ private struct WorkTaskRow: View {
                     .layoutPriority(1)
             }
 
+            if mergedCount > 0 {
+                separatorDot
+                Button {
+                    onOpenBundle()
+                } label: {
+                    Text(verbatim: "+\(mergedCount) merged")
+                        .font(typeScale.metaMedium)
+                        .foregroundStyle(GADHDTheme.accent)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(mergedCount) merged items")
+                .accessibilityIdentifier("gadhd-merged-\(task.id)")
+            }
+
             Spacer(minLength: 0)
         }
     }
@@ -2094,7 +2418,7 @@ private struct WorkTaskRow: View {
     /// The bar is always visible, so the pointer needs no hover and travels straight down from the title.
     /// The three choices share one shape, size, and weight. Only the calm hue differs. None is red.
     private var actionBar: some View {
-        HStack(spacing: GADHDTheme.Spacing.sm) {
+        WrappingFlowLayout(horizontalSpacing: GADHDTheme.Spacing.sm, verticalSpacing: GADHDTheme.Spacing.sm) {
             if task.lifecycle == .done {
                 actionButton(
                     "Reopen",
@@ -2112,17 +2436,21 @@ private struct WorkTaskRow: View {
                 )
             } else {
                 actionButton(
-                    "Act",
+                    countedTitle("Act", counts.act),
                     systemImage: "play.fill",
                     tint: GADHDTheme.accent,
                     help: "Act and open context (A)",
+                    accessibilityLabel: countAccessibilityLabel("Act", counts.act),
+                    accessibilityIdentifier: "gadhd-act-\(task.id)",
                     action: onAct
                 )
                 actionButton(
-                    "Defer",
+                    countedTitle("Defer", counts.defer),
                     systemImage: "clock.arrow.circlepath",
                     tint: GADHDTheme.deferredAccent,
                     help: "Defer for later (D)",
+                    accessibilityLabel: countAccessibilityLabel("Defer", counts.defer),
+                    accessibilityIdentifier: "gadhd-defer-\(task.id)",
                     action: onDefer
                 )
                 actionButton(
@@ -2134,7 +2462,21 @@ private struct WorkTaskRow: View {
                 )
             }
 
-            Spacer(minLength: GADHDTheme.Spacing.sm)
+            if counts.agent > 0 {
+                Button {
+                    onOpenAgentActivity()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "person.crop.circle")
+                        Text(verbatim: "Agent \(counts.agent)")
+                    }
+                    .font(typeScale.metaMedium)
+                }
+                .buttonStyle(GADHDPillButtonStyle())
+                .help("Show agent activity")
+                .accessibilityLabel("Agent activity, \(counts.agent) events")
+                .accessibilityIdentifier("gadhd-agent-count-\(task.id)")
+            }
 
             if task.directCommentURL != nil {
                 actionButton(
@@ -2155,6 +2497,31 @@ private struct WorkTaskRow: View {
                     action: onTogglePin
                 )
             }
+
+            Menu {
+                Button("Merge into…", systemImage: "arrow.triangle.merge") {
+                    onOpenMerge()
+                }
+                Button("Bind workspace folder…", systemImage: "folder.badge.plus") {
+                    onBindFolder()
+                }
+                if task.url != nil {
+                    Button("Open in browser", systemImage: "arrow.up.right") {
+                        onOpenItem()
+                    }
+                    Button("Copy link", systemImage: "doc.on.doc") {
+                        onCopyLink()
+                    }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .frame(minWidth: 28, minHeight: GADHDTheme.buttonLabelHeight)
+            }
+            .buttonStyle(.bordered)
+            .gadhdButtonChrome()
+            .help("More actions")
+            .accessibilityLabel("More actions for \(GitHubTextFormatting.plainTitle(task.title))")
+            .accessibilityIdentifier("gadhd-more-\(task.id)")
         }
         .controlSize(.regular)
     }
@@ -2164,6 +2531,8 @@ private struct WorkTaskRow: View {
         systemImage: String,
         tint: Color?,
         help: String,
+        accessibilityLabel: String? = nil,
+        accessibilityIdentifier: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
@@ -2173,6 +2542,16 @@ private struct WorkTaskRow: View {
         .buttonStyle(.bordered)
         .gadhdButtonChrome(tint: tint)
         .help(help)
+        .accessibilityLabel(accessibilityLabel ?? title)
+        .accessibilityIdentifier(accessibilityIdentifier ?? "")
+    }
+
+    private func countedTitle(_ title: String, _ count: Int) -> String {
+        count > 0 ? "\(title) \(count)" : title
+    }
+
+    private func countAccessibilityLabel(_ title: String, _ count: Int) -> String {
+        count > 0 ? "\(title), \(count) times" : title
     }
 
     private var commentTooltip: String {
@@ -2198,10 +2577,13 @@ private struct DeferredTaskCard: View {
     let typeScale: GADHDTypeScale
     let scopedOrganization: String?
     let now: Date
+    let counts: ItemCounts
     let onActNow: () -> Void
     let onForget: () -> Void
     let onDone: () -> Void
     let onOpenItem: () -> Void
+    let onOpenAgentActivity: () -> Void
+    let onOpenMerge: () -> Void
 
     @State private var isHovered = false
 
@@ -2255,13 +2637,15 @@ private struct DeferredTaskCard: View {
 
             HStack(spacing: GADHDTheme.Spacing.sm) {
                 Button(action: onActNow) {
-                    Label("Act now", systemImage: "play.fill")
+                    Label(countedTitle("Act now", counts.act), systemImage: "play.fill")
                         .gadhdButtonLabel(typeScale.buttonLabel, tint: GADHDTheme.onFillLabel)
                 }
                 .buttonStyle(.borderedProminent)
                 .tint(GADHDTheme.accent)
                 .gadhdButtonChrome(isProminent: true)
                 .help("Act and open context")
+                .accessibilityLabel(countAccessibilityLabel("Act", counts.act))
+                .accessibilityIdentifier("gadhd-act-\(task.id)")
 
                 Button(action: onForget) {
                     Label("Forget", systemImage: "eye.slash")
@@ -2279,6 +2663,32 @@ private struct DeferredTaskCard: View {
                 .gadhdButtonChrome()
                 .help("Mark this item done")
 
+                if counts.agent > 0 {
+                Button(action: onOpenAgentActivity) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "person.crop.circle")
+                        Text(verbatim: "Agent \(counts.agent)")
+                    }
+                    .font(typeScale.metaMedium)
+                }
+                .buttonStyle(GADHDPillButtonStyle())
+                .accessibilityLabel("Agent activity, \(counts.agent) events")
+                .accessibilityIdentifier("gadhd-agent-count-\(task.id)")
+                }
+
+                Menu {
+                Button("Merge into…", systemImage: "arrow.triangle.merge") {
+                    onOpenMerge()
+                }
+                } label: {
+                Image(systemName: "ellipsis")
+                    .frame(minWidth: 28, minHeight: GADHDTheme.buttonLabelHeight)
+                }
+                .buttonStyle(.bordered)
+                .gadhdButtonChrome()
+                .accessibilityLabel("More actions for \(GitHubTextFormatting.plainTitle(task.title))")
+                .accessibilityIdentifier("gadhd-more-\(task.id)")
+
                 Spacer()
             }
             .controlSize(.large)
@@ -2290,6 +2700,7 @@ private struct DeferredTaskCard: View {
         .overlay(cardShape.strokeBorder(GADHDTheme.crispBorder, lineWidth: 1))
         .contentShape(cardShape)
         .onHover { isHovered = $0 }
+        .accessibilityIdentifier("gadhd-item-row-\(task.id)")
         .onTapGesture {
             if task.url != nil {
                 onOpenItem()
@@ -2303,6 +2714,14 @@ private struct DeferredTaskCard: View {
             return "Waits for a new comment"
         }
         return GitHubTextFormatting.deferCountdown(until: deferUntil, relativeTo: now)
+    }
+
+    private func countedTitle(_ title: String, _ count: Int) -> String {
+        count > 0 ? "\(title) \(count)" : title
+    }
+
+    private func countAccessibilityLabel(_ title: String, _ count: Int) -> String {
+        count > 0 ? "\(title), \(count) times" : title
     }
 }
 

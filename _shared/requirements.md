@@ -20,6 +20,11 @@
 | FR14 | Launch confirmed work context on ACT | `WorkspaceBinding` opens the webpage, VS Code folder, and optional terminal only after user confirmation with zero silent guessing or window hijacking | ACT workspace context | stated |
 | FR15 | Record every user interaction as equal progress | `ACT`, `UN-ACT`, `DEFER`, `FORGET`, and `DONE` log touches in SQLite with equal visual dignity and zero overdue or guilt metrics | ADHD interaction dignity | stated |
 | FR16 | Undo and redo up to 100 user actions with history navigation | Bounded 100-step delta stack reverses and replays every user action (1-step or jump) without triggering external launches | 100-step undo history | stated |
+| FR17 | Let any agent use the app with one user step | The user copies one connection; the agent lists its operations and completes a task with no extra instructions | Agent access | stated |
+| FR18 | Attach agent work to the right item | One record names one item and one agent, and holds a bundle of session id, folder, tags, token use, and free fields; a record never starts an active interval | Agent metadata | stated |
+| FR19 | Show how often each item was touched | Buttons show ACT, DEFER, and AGENT counts; counts of hidden members add to their lead; user and agent counts stay separate | Counts on buttons | stated |
+| FR20 | Combine items without losing their identity | A merge hides the lower item in a lead; the lead can change; release restores the exact earlier state and separates the items again; no item is deleted; no cycle forms | Eternal items | stated |
+| FR21 | Limit agent actions to what the user granted | Each agent has its own revocable grant; a call outside the grant fails; every agent action is logged and can be undone | Agent control | stated |
 
 ## Constraints
 
@@ -69,3 +74,32 @@ See [_shared/constraints.md](constraints.md).
 - FR13 / DP9, DP4, DP7: `ForgottenArchive` persists `Forgotten` state in `graph.sqlite`, seals any active session on `FORGET`, and removes hidden IDs from `pinnedItemIDs`.
 - FR15 / DP9, DP4, DP12, DP13: `InteractionLedger` records every user touch emitted by `WorkSessionLedger`, `DeferSchedule`, and `ForgottenArchive` in `graph.sqlite`.
 - FR8 / DP1, DP4, DP7, DP5, DP12, DP13, DP15: Presentation orders filtered items via `AutodoStateMachine.lane(for:isPinned:)` and hides `Deferred` and `Forgotten` items. It also displays calm daily progress from `InteractionLedger`.
+
+### Level 1b (Agents and merge, decoupled)
+
+The matrix keeps the Level 1 design parameters as fixed owners.
+It adds five design parameters for FR17 to FR21.
+
+| FR | DP20 MergeForest | DP21 AgentScopes | DP17 AgentGateway | DP18 ItemMetadataLedger | DP19 ActionCounts |
+|---|---|---|---|---|---|
+| FR20 | X | 0 | 0 | 0 | 0 |
+| FR21 | 0 | X | 0 | 0 | 0 |
+| FR17 | 0 | X | X | 0 | 0 |
+| FR18 | 0 | 0 | X | X | 0 |
+| FR19 | X | 0 | 0 | X | X |
+
+#### Build and change sequence (Level 1b)
+
+1. `DP20 MergeForest`, `DP21 AgentScopes`
+2. `DP17 AgentGateway`
+3. `DP18 ItemMetadataLedger`
+4. `DP19 ActionCounts`
+
+#### Off-diagonal reasons (Level 1b)
+
+- FR17 / DP21: The connection that the user copies holds a token that `AgentScopes` issues.
+- FR18 / DP17: An agent record arrives through `AgentGateway`.
+- FR19 / DP20, DP18: A lead adds the counts of its members. `ItemMetadataLedger` holds the events that the counts read.
+- FR20, FR21 / DP9, DP16: Merge edges, agent events, and grants persist in the serialized store, and every merge and agent action is one undo step.
+- FR18, FR19 / DP15: User touches stay in `InteractionLedger`. An event with an agent id never counts as a user touch.
+- FR8 / DP20: Presentation hides a merged member and shows it inside its lead.

@@ -174,4 +174,39 @@ struct UndoHistoryTests {
         // Undo and Redo MUST NEVER trigger external workspace launches!
         #expect(await launcher.recordedCalls().count == launchCountBeforeUndo)
     }
+
+    @Test
+    @MainActor
+    func undoRestoresAMergeAcrossMemoryAndSQLite() async throws {
+        let store = try makeMemoryGraphStore()
+        let model = GADHDAppModel(
+            manifestStore: MemoryManifestStore(manifest: .initial),
+            graphStore: store,
+            accountSession: StubAccountSession(),
+            githubClient: DelayedGitHubClient(items: []),
+            adoSession: StubAzureDevOpsSession()
+        )
+        let now = Date(timeIntervalSince1970: 1_780_000_000)
+        let lead = try #require(model.addLocalIdea("Lead item", at: now))
+        let member = try #require(model.addLocalIdea("Member item", at: now.addingTimeInterval(1)))
+
+        model.merge(taskID: member.id, into: lead.id, at: now.addingTimeInterval(2))
+        #expect(model.tasks.first { $0.id == member.id }?.mergedInto == lead.id)
+        #expect(model.visibleTasks.map(\.id) == [lead.id])
+
+        model.undo()
+        await model.flushPendingWrites()
+        #expect(model.tasks.first { $0.id == member.id }?.mergedInto == nil)
+        #expect(Set(model.visibleTasks.map(\.id)) == [lead.id, member.id])
+        #expect(
+            try await store.loadTasks().first { $0.id == member.id }?.mergedInto == nil
+        )
+
+        model.redo()
+        await model.flushPendingWrites()
+        #expect(model.tasks.first { $0.id == member.id }?.mergedInto == lead.id)
+        #expect(
+            try await store.loadTasks().first { $0.id == member.id }?.mergedInto == lead.id
+        )
+    }
 }

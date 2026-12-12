@@ -2,7 +2,7 @@ import XCTest
 
 final class MenuBarWindowTests: XCTestCase {
     @MainActor
-    private func launchApp() throws -> XCUIApplication {
+    private func launchApp(extraArguments: [String] = []) throws -> XCUIApplication {
         continueAfterFailure = false
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("gadhd-window-\(UUID().uuidString)", isDirectory: true)
@@ -12,7 +12,7 @@ final class MenuBarWindowTests: XCTestCase {
             "--manifest-path", directory.appendingPathComponent("manifest.json").path,
             "--db-path", directory.appendingPathComponent("graph.sqlite").path,
             "--disable-remote-sync", "--api-port", "0"
-        ]
+        ] + extraArguments
         app.launch()
         addTeardownBlock { @MainActor in
             app.terminate()
@@ -101,5 +101,124 @@ final class MenuBarWindowTests: XCTestCase {
             screenshot.lifetime = .keepAlways
             add(screenshot)
         }
+    }
+
+    @MainActor
+    func testMergeAgentSurfaceInLightMode() throws {
+        try exerciseMergeAgentSurface(appearance: "light")
+    }
+
+    @MainActor
+    func testMergeAgentSurfaceInDarkMode() throws {
+        try exerciseMergeAgentSurface(appearance: "dark")
+    }
+
+    @MainActor
+    private func exerciseMergeAgentSurface(appearance: String) throws {
+        let app = try launchApp(extraArguments: [
+            "--ui-test-seed-b2",
+            "--ui-test-pending-agent-action",
+            "--ui-test-appearance-\(appearance)"
+        ])
+
+        let menuBarItem = app.descendants(matching: .any)["gadhd-menu-bar"]
+        XCTAssertTrue(menuBarItem.waitForExistence(timeout: 10))
+        menuBarItem.click()
+
+        let popover = app.descendants(matching: .any)["gadhd-popover"]
+        XCTAssertTrue(popover.waitForExistence(timeout: 10))
+
+        let pendingStrip = popover.descendants(matching: .any)["gadhd-pending-agent-strip"]
+        XCTAssertTrue(pendingStrip.waitForExistence(timeout: 10))
+        attachScreenshot(of: popover, name: "b2-\(appearance)-pending-agent-strip")
+
+        let dismissPending = popover.buttons
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "gadhd-agent-action-dismiss-"))
+            .firstMatch
+        XCTAssertTrue(dismissPending.waitForExistence(timeout: 5))
+        dismissPending.click()
+        XCTAssertTrue(pendingStrip.waitForNonExistence(timeout: 5))
+
+        let leadID = "github:issue-71"
+        let leadRow = popover.descendants(matching: .any)["gadhd-item-row-\(leadID)"]
+        XCTAssertTrue(leadRow.waitForExistence(timeout: 10))
+        XCTAssertTrue(popover.buttons["gadhd-act-\(leadID)"].exists)
+        XCTAssertTrue(popover.buttons["gadhd-defer-\(leadID)"].exists)
+        XCTAssertTrue(popover.buttons["gadhd-agent-count-\(leadID)"].exists)
+        attachScreenshot(of: popover, name: "b2-\(appearance)-lead-collapsed")
+
+        let mergedButton = popover.buttons["gadhd-merged-\(leadID)"]
+        XCTAssertTrue(mergedButton.exists)
+        mergedButton.click()
+        let bundleDrawer = popover.descendants(matching: .any)["gadhd-merge-bundle-drawer-\(leadID)"]
+        XCTAssertTrue(bundleDrawer.waitForExistence(timeout: 5))
+        attachScreenshot(of: popover, name: "b2-\(appearance)-merge-drawer")
+
+        popover.buttons["gadhd-agent-count-\(leadID)"].click()
+        let activityDrawer = popover.descendants(matching: .any)["gadhd-agent-activity-drawer"]
+        XCTAssertTrue(activityDrawer.waitForExistence(timeout: 10))
+        attachScreenshot(of: popover, name: "b2-\(appearance)-agent-activity")
+        popover.buttons["gadhd-agent-count-\(leadID)"].click()
+
+        let candidateID = "github:pull-request-75"
+        let moreButton = popover.buttons["gadhd-more-\(candidateID)"]
+        XCTAssertTrue(moreButton.waitForExistence(timeout: 5))
+        moreButton.click()
+        let mergeMenuItem = app.menuItems["Merge into…"]
+        XCTAssertTrue(mergeMenuItem.waitForExistence(timeout: 5))
+        mergeMenuItem.click()
+
+        let picker = popover.descendants(matching: .any)["gadhd-merge-picker-\(candidateID)"]
+        XCTAssertTrue(picker.waitForExistence(timeout: 5))
+        attachScreenshot(of: popover, name: "b2-\(appearance)-merge-picker")
+        popover.buttons["gadhd-merge-cancel-\(candidateID)"].click()
+
+        let suggestion = popover.buttons["gadhd-merge-suggestion-\(candidateID)"]
+        XCTAssertTrue(suggestion.waitForExistence(timeout: 5))
+        suggestion.click()
+        let suggestionDrawer = popover.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "gadhd-merge-suggestion-drawer-"))
+            .firstMatch
+        XCTAssertTrue(suggestionDrawer.waitForExistence(timeout: 5))
+        attachScreenshot(of: popover, name: "b2-\(appearance)-merge-suggestion")
+
+        let confirmSuggestion = popover.buttons
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "gadhd-merge-suggestion-confirm-"))
+            .firstMatch
+        XCTAssertTrue(confirmSuggestion.waitForExistence(timeout: 5))
+        confirmSuggestion.click()
+
+        let undoStrip = popover.descendants(matching: .any)["gadhd-merge-undo-strip"]
+        XCTAssertTrue(undoStrip.waitForExistence(timeout: 10))
+        attachScreenshot(of: popover, name: "b2-\(appearance)-merge-undo")
+
+        popover.buttons["Settings"].click()
+        let settings = app.windows["GADHD Settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        let agentsSegment = settings.descendants(matching: .any)["Agents"]
+        XCTAssertTrue(agentsSegment.waitForExistence(timeout: 5))
+        agentsSegment.click()
+
+        let nameField = settings.textFields["gadhd-agent-name-field"]
+        XCTAssertTrue(nameField.waitForExistence(timeout: 5))
+        nameField.click()
+        nameField.typeText("UI test agent")
+        settings.buttons["gadhd-create-agent"].click()
+
+        let tokenSection = settings.descendants(matching: .any)["gadhd-agent-token-section"]
+        XCTAssertTrue(tokenSection.waitForExistence(timeout: 5))
+        XCTAssertTrue(settings.buttons["gadhd-copy-copilot-snippet"].exists)
+        XCTAssertTrue(settings.buttons["gadhd-copy-claude-snippet"].exists)
+        XCTAssertTrue(settings.buttons["gadhd-copy-vscode-snippet"].exists)
+        XCTAssertTrue(settings.buttons["gadhd-copy-url-header"].exists)
+        attachScreenshot(of: settings, name: "b2-\(appearance)-settings-agents-token")
+    }
+
+    @MainActor
+    private func attachScreenshot(of element: XCUIElement, name: String) {
+        let screenshot = XCTAttachment(screenshot: element.screenshot())
+        screenshot.name = name
+        screenshot.lifetime = .keepAlways
+        add(screenshot)
     }
 }

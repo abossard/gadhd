@@ -50,6 +50,31 @@ The requirement IDs refer to the [confirmed requirements](../../../_shared/requi
 | FR15 Equal progress | [AppModelTests](../../../GADHDTests/AppModelTests.swift): defer, forget, restore, and equal touches; [SQLiteGraphStoreTests](../../../GADHDTests/SQLiteGraphStoreTests.swift): stored touches and totals |
 | FR16 Undo and redo | [UndoHistoryTests](../../../GADHDTests/UndoHistoryTests.swift): 100-step capacity, every action, persisted restoration, and no repeated launches |
 
+## Agents and merge verification
+
+Date: 2026-12-12.
+
+| Check | Result | Evidence |
+|---|---|---|
+| Generate the Xcode project | pass | `xcodegen generate --spec project.yml` exited zero |
+| Unit tests | pass | `xcodebuild ... -only-testing:GADHDTests test` passed 109 tests in 19 suites |
+| Live MCP check | pass | An isolated app on port 48199 passed 32 checks with `curl` |
+| Third-party MCP clients | pass | MCP Inspector CLI listed the read tools and called `gadhd_list_items`; Copilot CLI listed the items through a read-only token |
+| In-process views | pass | `SwiftUIViewSnapshotTests` renders the new views in light and dark; the images were inspected |
+| Local links | pass | `python3 -I _tools/links.py` reported zero broken links |
+| Design matrices | pass | Level 1 and Level 1b are decoupled |
+| Native UI tests | not run | The unsigned runner shows a macOS Gatekeeper dialog. Use the signing flags in the command section above, with the user present |
+
+### Requirement evidence
+
+| Requirement | Evidence |
+|---|---|
+| FR17 One-step agent access | [MCPServerTests](../../../GADHDTests/MCPServerTests.swift): handshakes for both protocol eras, tool lists, server card, skill digests; live check with MCP Inspector CLI and Copilot CLI |
+| FR18 Agent work on the right item | [AgentOperationsIntegrationTests](../../../GADHDTests/AgentOperationsIntegrationTests.swift): one event per item, idempotent keys, no active interval; [SQLiteGraphStoreTests](../../../GADHDTests/SQLiteGraphStoreTests.swift): schema 5 migration and metadata projection |
+| FR19 Counts on buttons | [SQLiteGraphStoreTests](../../../GADHDTests/SQLiteGraphStoreTests.swift): user and agent counts; [SwiftUIViewSnapshotTests](../../../GADHDTests/SwiftUIViewSnapshotTests.swift): count buttons and the Agent chip |
+| FR20 Merge and release | [MergeForestTests](../../../GADHDTests/MergeForestTests.swift): seeded property sequences; [UndoHistoryTests](../../../GADHDTests/UndoHistoryTests.swift): merge undo; [MergeSuggestionsTests](../../../GADHDTests/MergeSuggestionsTests.swift): match rules |
+| FR21 Agent grants | [AgentCatalogAndRegistryTests](../../../GADHDTests/AgentCatalogAndRegistryTests.swift): tokens, hash-only storage, scope and tool lists; [AgentOperationsIntegrationTests](../../../GADHDTests/AgentOperationsIntegrationTests.swift): scope matrix, confirm in GADHD, rate limit, one-step undo of an agent ACT |
+
 ## Limits
 
 - Each GitHub search stops at 1,000 results and remains incomplete at that limit.

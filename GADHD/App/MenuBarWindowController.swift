@@ -78,7 +78,7 @@ final class MenuBarWindowController: NSObject, NSWindowDelegate {
         hosting.sizingOptions = []
         window.title = "GADHD"
         window.contentViewController = hosting
-        window.contentMinSize = NSSize(width: 600, height: 420)
+        window.contentMinSize = NSSize(width: 400, height: 420)
         window.setContentSize(popoverSize)
         window.isReleasedWhenClosed = false
         window.tabbingMode = .disallowed

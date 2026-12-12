@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import GADHD
 
@@ -343,5 +344,474 @@ struct SQLiteGraphStoreTests {
         try await store.clearAll()
         #expect(try await store.loadTasks().isEmpty)
         #expect(try await store.listWorkspaceBindings().isEmpty)
+    }
+
+    @Test
+    func persistsMergeStateAcrossReloadAndRemoteReconciliation() async throws {
+        let directory = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("gadhd-merge-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let databasePath = directory.appendingPathComponent("graph.sqlite").path
+        let store = try SQLiteGraphStore(path: databasePath)
+        let base = Date(timeIntervalSince1970: 1_780_000_000)
+        let lead = AutodoStateMachine.seedRemoteTask(
+            from: testRemoteItem(id: "gh:lead", number: 1, updatedAt: base),
+            isInitialBaseline: true,
+            at: base
+        )
+        let seededMember = AutodoStateMachine.seedRemoteTask(
+            from: testRemoteItem(id: "gh:member", number: 2, updatedAt: base),
+            isInitialBaseline: true,
+            at: base
+        )
+        var memberTask = seededMember.task
+        memberTask.mergedInto = lead.task.id
+        let member = AutodoTransitionOutput(
+            task: memberTask,
+            sealedLines: seededMember.sealedLines,
+            createdLines: seededMember.createdLines,
+            supersededEdges: seededMember.supersededEdges,
+            graphEvents: seededMember.graphEvents
+        )
+        try await store.saveTransitions([member, lead])
+        #expect(
+            sqliteInteger(
+                path: databasePath,
+                query: """
+                SELECT COUNT(*)
+                FROM edges
+                WHERE edge_type = 'merged_into'
+                  AND from_id = 'gh:member'
+                  AND to_id = 'gh:lead';
+                """
+            ) == 1
+        )
+
+        let loadedMember = try #require(
+            try await store.loadTasks().first { $0.id == member.task.id }
+        )
+        #expect(loadedMember.mergedInto == lead.task.id)
+
+        let refreshed = testRemoteItem(
+            id: member.task.id,
+            number: 2,
+            title: "Refreshed remote title",
+            updatedAt: base.addingTimeInterval(60)
+        )
+        let reconciled = AutodoStateMachine.reconcile(
+            existing: loadedMember,
+            knownExternalEventIDs: [],
+            remote: refreshed,
+            at: base.addingTimeInterval(60)
+        )
+        #expect(reconciled.task.mergedInto == lead.task.id)
+        try await store.saveTransition(reconciled)
+        #expect(
+            try await store.loadTasks().first { $0.id == member.task.id }?.mergedInto
+                == lead.task.id
+        )
+
+        var released = reconciled.task
+        released.mergedInto = nil
+        let releasedOutput = AutodoTransitionOutput(
+            task: released,
+            sealedLines: [],
+            createdLines: [],
+            supersededEdges: [],
+            graphEvents: []
+        )
+        try await store.saveTransition(releasedOutput)
+        #expect(try await store.loadTasks().first { $0.id == member.task.id }?.mergedInto == nil)
+        #expect(
+            sqliteInteger(
+                path: databasePath,
+                query: "SELECT COUNT(*) FROM edges WHERE edge_type = 'merged_into';"
+            ) == 0
+        )
+    }
+
+    @Test
+    func appendsAgentEventsIdempotentlyAndKeepsUserDailyTouchesSeparate() async throws {
+        let store = try makeMemoryGraphStore()
+        let now = Calendar.current.startOfDay(for: Date()).addingTimeInterval(3600)
+        let agentTask = AutodoStateMachine.createLocalIdea(title: "Agent task", at: now)
+        let userTask = AutodoStateMachine.createLocalIdea(title: "User task", at: now)
+        try await store.saveTransitions([agentTask, userTask])
+
+        let agentAct = try AutodoStateMachine.transition(
+            agentTask.task,
+            on: .act(at: now.addingTimeInterval(60)),
+            actor: .agent(id: "agent-1")
+        ).get()
+        #expect(
+            try await store.saveAgentTransition(
+                agentAct,
+                agentID: "agent-1",
+                idempotencyKey: "act-1",
+                metadata: ItemMetadataBundle(
+                    sessionId: "session-1",
+                    tags: ["swift", "graph"],
+                    folder: "/work/one",
+                    tokens: ["input": 10, "reasoning": 3],
+                    fields: ["branch": "first"],
+                    summary: "Started"
+                )
+            ) == .appended
+        )
+        #expect(
+            try await store.saveAgentTransition(
+                agentAct,
+                agentID: "agent-1",
+                idempotencyKey: "act-1",
+                metadata: ItemMetadataBundle(summary: "Different retry")
+            ) == .duplicate
+        )
+
+        #expect(
+            try await store.appendAgentEvent(
+                taskID: agentTask.task.id,
+                eventType: .work,
+                agentID: "agent-1",
+                idempotencyKey: "work-1",
+                metadata: ItemMetadataBundle(
+                    sessionId: "session-2",
+                    tags: ["graph", "sqlite"],
+                    folder: "/work/two",
+                    tokens: ["input": 4, "output": 5, "cacheRead": 2],
+                    fields: ["branch": "second", "commit": "abc"],
+                    summary: "Worked"
+                ),
+                summary: "Agent recorded work",
+                at: now.addingTimeInterval(90)
+            ) == .appended
+        )
+        #expect(
+            try await store.appendAgentEvent(
+                taskID: agentTask.task.id,
+                eventType: .attach,
+                agentID: "agent-1",
+                idempotencyKey: "attach-1",
+                metadata: ItemMetadataBundle(
+                    sessionId: "session-2",
+                    tags: ["metadata"],
+                    folder: "/work/two",
+                    tokens: ["cacheWrite": 7],
+                    fields: ["commit": "def"],
+                    summary: "Attached"
+                ),
+                summary: "Agent attached metadata",
+                at: now.addingTimeInterval(120)
+            ) == .appended
+        )
+        #expect(
+            try await store.appendAgentEvent(
+                taskID: agentTask.task.id,
+                eventType: .work,
+                agentID: "agent-1",
+                idempotencyKey: "work-1",
+                metadata: ItemMetadataBundle(summary: "Different retry"),
+                summary: "Agent recorded work",
+                at: now.addingTimeInterval(150)
+            ) == .duplicate
+        )
+
+        let userAct = try AutodoStateMachine.transition(
+            userTask.task,
+            on: .act(at: now.addingTimeInterval(180))
+        ).get()
+        try await store.saveTransition(userAct)
+
+        let counts = try await store.itemCounts()
+        #expect(counts[agentTask.task.id]?.act == 0)
+        #expect(counts[agentTask.task.id]?.agent == 2)
+        #expect(counts[userTask.task.id]?.act == 1)
+        #expect(counts[userTask.task.id]?.agent == 0)
+
+        let summary = try await store.todayWorkSummary(
+            now: now.addingTimeInterval(300)
+        )
+        #expect(summary.todayTouchCount == 1)
+        #expect(summary.touchBreakdown == ["act": 1])
+
+        let projection = try #require(
+            try await store.itemMetadata(forTaskIDs: [agentTask.task.id])[agentTask.task.id]
+        )
+        #expect(projection.sessionIDs == ["session-1", "session-2"])
+        #expect(projection.folders == ["/work/one", "/work/two"])
+        #expect(projection.tags == ["swift", "graph", "sqlite", "metadata"])
+        #expect(projection.tokens == [
+            "input": 14,
+            "output": 5,
+            "cacheRead": 2,
+            "cacheWrite": 7,
+            "reasoning": 3
+        ])
+        #expect(projection.fields == ["branch": "second", "commit": "def"])
+        #expect(projection.summary == "Attached")
+
+        let localIDs = try await store.knownExternalEventIDs(provider: .local)
+        #expect(localIDs.contains("agent:agent-1:act-1"))
+        #expect(localIDs.contains("agent:agent-1:work-1"))
+        #expect(localIDs.contains("agent:agent-1:attach-1"))
+    }
+
+    @Test
+    func savesAgentPromoteAsOneAtomicIdempotentOperation() async throws {
+        let store = try makeMemoryGraphStore()
+        let now = Date(timeIntervalSince1970: 1_780_000_000)
+        let leadSeed = AutodoStateMachine.createLocalIdea(title: "Lead", at: now)
+        let memberSeed = AutodoStateMachine.createLocalIdea(
+            title: "Member",
+            at: now.addingTimeInterval(1)
+        )
+        var memberBefore = memberSeed.task
+        memberBefore.mergedInto = leadSeed.task.id
+        try await store.saveTransitions([
+            leadSeed,
+            AutodoTransitionOutput(
+                task: memberBefore,
+                sealedLines: memberSeed.sealedLines,
+                createdLines: memberSeed.createdLines,
+                supersededEdges: memberSeed.supersededEdges,
+                graphEvents: memberSeed.graphEvents
+            )
+        ])
+
+        var member = memberBefore
+        member.mergedInto = nil
+        var lead = leadSeed.task
+        lead.mergedInto = member.id
+        let event = AutodoGraphEventRecord(
+            taskID: member.id,
+            provider: .local,
+            externalEventID: nil,
+            eventType: AgentEventType.promote.rawValue,
+            actorLogin: nil,
+            actorKind: .system,
+            deepLinkURL: nil,
+            summary: "Made item the lead",
+            occurredAt: now.addingTimeInterval(2),
+            agentID: "agent-2"
+        )
+        let outputs = [
+            AutodoTransitionOutput(
+                task: member,
+                sealedLines: [],
+                createdLines: [],
+                supersededEdges: [],
+                graphEvents: [event]
+            ),
+            AutodoTransitionOutput(
+                task: lead,
+                sealedLines: [],
+                createdLines: [],
+                supersededEdges: [],
+                graphEvents: []
+            )
+        ]
+
+        #expect(
+            try await store.saveAgentTransitions(
+                outputs,
+                agentID: "agent-2",
+                idempotencyKey: "promote-1",
+                metadata: nil
+            ) == .appended
+        )
+        #expect(
+            try await store.saveAgentTransitions(
+                outputs,
+                agentID: "agent-2",
+                idempotencyKey: "promote-1",
+                metadata: nil
+            ) == .duplicate
+        )
+
+        let loaded = Dictionary(
+            uniqueKeysWithValues: try await store.loadTasks().map { ($0.id, $0) }
+        )
+        #expect(loaded[member.id]?.mergedInto == nil)
+        #expect(loaded[lead.id]?.mergedInto == member.id)
+        #expect(try await store.itemCounts()[member.id]?.agent == 1)
+    }
+
+    @Test
+    func migratesV4EventsInPlaceAndKeepsExistingRows() async throws {
+        let directory = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .appendingPathComponent("gadhd-v4-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let path = directory.appendingPathComponent("graph.sqlite").path
+        let task = testWorkTask(id: "gh:v4", title: "Legacy task")
+        let occurredAt = task.createdAt
+        try createV4Database(
+            at: path,
+            task: task,
+            eventType: "touch_act",
+            occurredAt: occurredAt
+        )
+
+        let store = try SQLiteGraphStore(path: path)
+        #expect(try await store.loadTasks().map(\.id) == [task.id])
+        #expect(try await store.itemCounts()[task.id]?.act == 1)
+        #expect(
+            try await store.appendAgentEvent(
+                taskID: task.id,
+                eventType: .agentWork,
+                agentID: "migration-agent",
+                idempotencyKey: "first",
+                metadata: ItemMetadataBundle(tokens: ["others": 1]),
+                summary: "Agent work after migration",
+                at: occurredAt
+            ) == .appended
+        )
+        #expect(try await store.itemCounts()[task.id]?.agent == 1)
+        #expect(sqliteInteger(path: path, query: "PRAGMA user_version;") == 5)
+        #expect(
+            sqliteInteger(
+                path: path,
+                query: """
+                SELECT COUNT(*)
+                FROM pragma_table_info('events')
+                WHERE name IN ('agent_id', 'meta_json');
+                """
+            ) == 2
+        )
+        #expect(
+            sqliteInteger(
+                path: path,
+                query: """
+                SELECT COUNT(*)
+                FROM sqlite_master
+                WHERE type = 'index' AND name = 'idx_events_task_agent';
+                """
+            ) == 1
+        )
+    }
+}
+
+private func createV4Database(
+    at path: String,
+    task: WorkTask,
+    eventType: String,
+    occurredAt: Date
+) throws {
+    var db: OpaquePointer?
+    guard sqlite3_open_v2(
+        path,
+        &db,
+        SQLITE_OPEN_CREATE | SQLITE_OPEN_READWRITE,
+        nil
+    ) == SQLITE_OK,
+          let db
+    else {
+        throw GraphStoreError.openFailed(path)
+    }
+    defer { sqlite3_close(db) }
+
+    let encoder = JSONEncoder()
+    encoder.dateEncodingStrategy = .iso8601
+    let payload = String(data: try encoder.encode(task), encoding: .utf8)!
+        .replacingOccurrences(of: "'", with: "''")
+    let title = task.title.replacingOccurrences(of: "'", with: "''")
+    let createdAt = task.createdAt.timeIntervalSince1970
+    let schema = """
+    CREATE TABLE nodes (
+        id TEXT PRIMARY KEY,
+        kind TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        state TEXT NOT NULL,
+        title TEXT NOT NULL,
+        web_url TEXT,
+        rank_ts REAL NOT NULL DEFAULT 0,
+        ended_at REAL,
+        payload_json TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        updated_at REAL NOT NULL,
+        defer_until REAL,
+        deleted_at REAL
+    ) STRICT;
+    CREATE TABLE edges (
+        edge_type TEXT NOT NULL,
+        from_id TEXT NOT NULL,
+        to_id TEXT NOT NULL,
+        created_at REAL NOT NULL,
+        PRIMARY KEY(edge_type, from_id, to_id)
+    ) STRICT;
+    CREATE TABLE events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        task_id TEXT NOT NULL,
+        provider TEXT NOT NULL,
+        external_event_id TEXT,
+        event_type TEXT NOT NULL,
+        actor_login TEXT,
+        actor_kind TEXT NOT NULL,
+        deeplink_url TEXT,
+        summary TEXT NOT NULL,
+        occurred_at REAL NOT NULL,
+        ingested_at REAL NOT NULL
+    );
+    CREATE UNIQUE INDEX idx_events_external_unique
+        ON events(provider, external_event_id)
+        WHERE external_event_id IS NOT NULL;
+    CREATE TABLE workspace_bindings (
+        scope_key TEXT PRIMARY KEY,
+        scope_kind TEXT NOT NULL,
+        payload_json TEXT NOT NULL,
+        updated_at REAL NOT NULL
+    ) STRICT;
+    INSERT INTO nodes(
+        id, kind, provider, state, title, web_url, rank_ts, payload_json,
+        created_at, updated_at, deleted_at
+    ) VALUES(
+        '\(task.id)', 'task', '\(task.source.rawValue)', '\(task.lifecycle.rawValue)',
+        '\(title)', NULL, \(task.rankTimestamp.timeIntervalSince1970), '\(payload)',
+        \(createdAt), \(createdAt), NULL
+    );
+    INSERT INTO events(
+        task_id, provider, external_event_id, event_type, actor_login,
+        actor_kind, deeplink_url, summary, occurred_at, ingested_at
+    ) VALUES(
+        '\(task.id)', '\(task.source.rawValue)', 'legacy-touch',
+        '\(eventType)', NULL, 'viewer', NULL, 'Legacy touch',
+        \(occurredAt.timeIntervalSince1970), \(occurredAt.timeIntervalSince1970)
+    );
+    PRAGMA user_version = 4;
+    """
+    try executeSQLite(sql: schema, in: db)
+}
+
+private func sqliteInteger(path: String, query: String) -> Int {
+    var db: OpaquePointer?
+    guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+          let db
+    else {
+        return -1
+    }
+    defer { sqlite3_close(db) }
+
+    var stmt: OpaquePointer?
+    guard sqlite3_prepare_v2(db, query, -1, &stmt, nil) == SQLITE_OK,
+          let stmt
+    else {
+        return -1
+    }
+    defer { sqlite3_finalize(stmt) }
+    return sqlite3_step(stmt) == SQLITE_ROW
+        ? Int(sqlite3_column_int64(stmt, 0))
+        : -1
+}
+
+private func executeSQLite(sql: String, in db: OpaquePointer) throws {
+    var message: UnsafeMutablePointer<CChar>?
+    guard sqlite3_exec(db, sql, nil, nil, &message) == SQLITE_OK else {
+        let detail = message.map { String(cString: $0) } ?? "SQLite command failed"
+        sqlite3_free(message)
+        throw GraphStoreError.migrationFailed(detail)
     }
 }

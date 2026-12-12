@@ -8,22 +8,35 @@
 
 /* Begin PBXBuildFile section */
 		05FA76BD4DA98C51FB2759BC /* GADHDTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 920F0580EFD6D53D19E4BB44 /* GADHDTheme.swift */; };
+		0A90A35DEC8BCEE0402C7A69 /* AgentOperations.swift in Sources */ = {isa = PBXBuildFile; fileRef = 75E3DA2E05A23C6BC0EA1C61 /* AgentOperations.swift */; };
 		0AD08C44CC4C686D78F553AC /* AzureDevOpsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 78E01ECA4DD194783E212A59 /* AzureDevOpsTests.swift */; };
 		12D810AC6B50F14C6274190E /* GitHubClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03CEA2D87AF5068915624A13 /* GitHubClient.swift */; };
 		1A34F0DAB3E8808ADE05447A /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = E3CCDBBBC27D9EE5E0DECC73 /* libsqlite3.tbd */; };
 		201506D815C036CAEF9B246B /* MenuBarWindowController.swift in Sources */ = {isa = PBXBuildFile; fileRef = E3E49718099FEE58FB6C50F2 /* MenuBarWindowController.swift */; };
 		225628E15D7F01824EB56826 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = 3E9514AB4A55DEB3F85372E3 /* PrivacyInfo.xcprivacy */; };
+		283D400F8B72D099EA45B952 /* MergeUndoNotice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 41920AEF2BDF92273606ECBC /* MergeUndoNotice.swift */; };
+		29FA2ACAA3B76A955F9FF177 /* MergeForest.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4322109B9FB11486ECE96E8A /* MergeForest.swift */; };
 		2B4A3A40E03229F91EE4A51F /* AutodoStateMachine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2190214184135AA4C7078FB2 /* AutodoStateMachine.swift */; };
 		3B0B3273BB9B6CB899A92B9A /* MenuBarWindowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 600AF35817932BF08BA37D7B /* MenuBarWindowTests.swift */; };
+		3C88561A46C81DA597E1B1C7 /* AgentOperationsIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = E84C19D2411286D992034137 /* AgentOperationsIntegrationTests.swift */; };
 		3FAEFB23EEA8EA9E7CB5F3B9 /* SQLiteGraphStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 962E95A1041E65725C1FF8DD /* SQLiteGraphStore.swift */; };
 		42F7701DBC5B91BBE2E311F5 /* AppModelTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7388DDC47F91E014AAFF0D8D /* AppModelTests.swift */; };
+		4879C41EF8D056AD7C0EE2CF /* MCPServerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 69F584E24957F25BD5A2A290 /* MCPServerTests.swift */; };
+		492EFA50DC1EC28526572B72 /* AgentsSettingsTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6F1391DBC65AE5CA71726F71 /* AgentsSettingsTab.swift */; };
+		4CD7C28E02752839A5DC2430 /* MCPRequestHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = DE5490493B0AFC906D134439 /* MCPRequestHandler.swift */; };
+		4DDB90F61065F0CD9721946B /* AgentCatalogAndRegistryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 539E4DC6880A22E541E77C01 /* AgentCatalogAndRegistryTests.swift */; };
 		4E9A915C480514C83EAE4EEA /* GitHubCLIAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB2D157313EBE7F639BE7D15 /* GitHubCLIAccount.swift */; };
 		4F9F8618B1BCC8E64B31DD08 /* MenuBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74BDE52CFE848C8874804429 /* MenuBarView.swift */; };
 		53E7F156A22ED824A80929A9 /* QueuePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 29B296D34645CAF2454A6790 /* QueuePresentation.swift */; };
+		684BAD70B0C7735497D5A85A /* MergeSuggestions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E3E8C235A5E083212B1BE98 /* MergeSuggestions.swift */; };
 		6A3F16D41A50DF6A16C958E3 /* GADHDAppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = B177087E39C49B7F17B0FA75 /* GADHDAppModel.swift */; };
 		6CE4515F951E5AFE0FFC1214 /* DomainModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = ED863A7537E8EB3097C5EBA8 /* DomainModels.swift */; };
 		6E2F16C58E18BBE56FE5BEAE /* KeychainCredentialStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = C641C6F8190103629CEDF691 /* KeychainCredentialStore.swift */; };
+		740881A9412E56EABDD41422 /* AgentOperation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AA1DC5A645772877ECF2104 /* AgentOperation.swift */; };
+		7F29AC4809AE6C5FEFE5ADC0 /* MergeForestTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CBDC47C9B447B1DD9979ED46 /* MergeForestTests.swift */; };
+		8433E1FA32F1868CFD69FCAA /* MCPProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5D1DB8608A3362A7616D685F /* MCPProtocol.swift */; };
 		844C4CB56440B9F145546E7E /* AccountSessionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2993B19A03418EC95A1E1718 /* AccountSessionTests.swift */; };
+		849C7BE065994A56EFC772D2 /* AgentToolCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71A51CBDCFEDA97568CCA39A /* AgentToolCatalog.swift */; };
 		89699D28801603937D401BBC /* AzureDevOpsSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AB8D1E61EB5FEAFA4ED923D6 /* AzureDevOpsSession.swift */; };
 		91EB54B6CBC2AD9CD73FD044 /* UndoHistoryTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E4686B2EC82BAAF1ADBB60C /* UndoHistoryTests.swift */; };
 		997449F22897AA81F8C84AD5 /* NegotiatedFixesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 367F5C2528AC8F3806301954 /* NegotiatedFixesTests.swift */; };
@@ -33,19 +46,27 @@
 		BC275E2EB054018DDA7BFDDB /* GADHDApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = CB9299D1E1EA057D688FCB53 /* GADHDApp.swift */; };
 		BE3B9E2D2094A6841FEC5DAD /* HTTPTransport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A41396954B1BAF0E3C0157E /* HTTPTransport.swift */; };
 		BF1FD68E23C7D39C6C398CA1 /* GADHDErrors.swift in Sources */ = {isa = PBXBuildFile; fileRef = FA2808A257CC507F04D52323 /* GADHDErrors.swift */; };
+		C40516BA79953F91C9454364 /* AgentConnectionSnippets.swift in Sources */ = {isa = PBXBuildFile; fileRef = DAB52ADB0DD444C3AD49B4C3 /* AgentConnectionSnippets.swift */; };
 		C4F37A43F0DAFD4FFBCC86F9 /* SQLiteGraphStoreTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C2E1BCD46FB99898E7C749E /* SQLiteGraphStoreTests.swift */; };
 		C4FF022A8D9FDCA07C456B5E /* AzureCLIAccount.swift in Sources */ = {isa = PBXBuildFile; fileRef = 99513CD86C4AD31C31687B1D /* AzureCLIAccount.swift */; };
 		C6B14B311389C02EEDB407D4 /* UndoHistoryEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8E032B20597509E276634F8 /* UndoHistoryEngine.swift */; };
 		C8A5DFBEB0A3C90E7170C691 /* AutodoStateMachineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8EEBFED291627A0A291DDEC /* AutodoStateMachineTests.swift */; };
 		CC7DC0D50FC1EF60EA1E161B /* WorkspaceLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9FEA99C608FE7086FADABC4C /* WorkspaceLauncher.swift */; };
+		CE8CE7AC5B4403EF0D518D67 /* AgentModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4F46DD867B31D77DEC7436D /* AgentModels.swift */; };
 		D53618B3EB0B0D66A233F5D8 /* ProcessRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = F56947FC686AE8920C97201E /* ProcessRunner.swift */; };
 		D8513D4FF03292544575CF2E /* GitHubClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 176AC519D1C32ECC79421AA5 /* GitHubClientTests.swift */; };
+		DDF3B02C8D71A3701FF34821 /* MergeSuggestionsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AFFCF0B5D8BB89368022F9A /* MergeSuggestionsTests.swift */; };
+		E10E9C2A23196130D31CF9A9 /* SKILL.md in Resources */ = {isa = PBXBuildFile; fileRef = 9949AC0D14B4E61C16CFB574 /* SKILL.md */; };
+		E6D3F379FB7A2CAB04517F64 /* SwiftUIViewSnapshotTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 34ECD07F5BC1F5700C2F089F /* SwiftUIViewSnapshotTests.swift */; };
 		EAAFB383F78C13A313F851E6 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8B16F99A8E6B833EBAEF31F4 /* SettingsView.swift */; };
 		F19BBBC774A2DBCB3C669CF2 /* GitHubTextFormatting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 332C84ECA0AF7EF07AE967DF /* GitHubTextFormatting.swift */; };
 		F20B51CE1227944C1940DF4F /* AzureDevOpsClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 54C97BC150947EF620FED802 /* AzureDevOpsClient.swift */; };
+		F37E67360729878EC8BB0574 /* AgentDTOs.swift in Sources */ = {isa = PBXBuildFile; fileRef = C5960EE0F369B004AB7EB666 /* AgentDTOs.swift */; };
+		F5CC4994D5C9C8BA8FF05FB3 /* AgentRegistry.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0E73BC849E50DD0EB45F5E6 /* AgentRegistry.swift */; };
 		F6334ABBC85BFAAF920127EC /* TestSupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 64ECB1AF4EFC099754080C8D /* TestSupport.swift */; };
 		F68412CAACAAACADA1F07671 /* ManifestStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7511A277C8AC41A8D79CEBC2 /* ManifestStore.swift */; };
 		F6A181A09C783D0063447EB5 /* LocalEventAPIServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0978E907C555670BDAECE6C2 /* LocalEventAPIServer.swift */; };
+		FC513F6AB282106D4606AC3B /* MergeAgentViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0AAFE260F70787990A62EC5 /* MergeAgentViews.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -75,22 +96,35 @@
 		29B296D34645CAF2454A6790 /* QueuePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QueuePresentation.swift; sourceTree = "<group>"; };
 		2C2E1BCD46FB99898E7C749E /* SQLiteGraphStoreTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLiteGraphStoreTests.swift; sourceTree = "<group>"; };
 		332C84ECA0AF7EF07AE967DF /* GitHubTextFormatting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubTextFormatting.swift; sourceTree = "<group>"; };
+		34ECD07F5BC1F5700C2F089F /* SwiftUIViewSnapshotTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftUIViewSnapshotTests.swift; sourceTree = "<group>"; };
 		367F5C2528AC8F3806301954 /* NegotiatedFixesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NegotiatedFixesTests.swift; sourceTree = "<group>"; };
 		390CA24A4D021D5700B7C37D /* GADHDTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GADHDTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		3E9514AB4A55DEB3F85372E3 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		41920AEF2BDF92273606ECBC /* MergeUndoNotice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergeUndoNotice.swift; sourceTree = "<group>"; };
+		4322109B9FB11486ECE96E8A /* MergeForest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergeForest.swift; sourceTree = "<group>"; };
 		441E6945FDBF6C73688BC6B2 /* GADHD.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GADHD.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		4A41396954B1BAF0E3C0157E /* HTTPTransport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HTTPTransport.swift; sourceTree = "<group>"; };
+		539E4DC6880A22E541E77C01 /* AgentCatalogAndRegistryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentCatalogAndRegistryTests.swift; sourceTree = "<group>"; };
 		54C97BC150947EF620FED802 /* AzureDevOpsClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AzureDevOpsClient.swift; sourceTree = "<group>"; };
+		5AA1DC5A645772877ECF2104 /* AgentOperation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOperation.swift; sourceTree = "<group>"; };
+		5D1DB8608A3362A7616D685F /* MCPProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPProtocol.swift; sourceTree = "<group>"; };
 		600AF35817932BF08BA37D7B /* MenuBarWindowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarWindowTests.swift; sourceTree = "<group>"; };
 		64B607266FC561B73FD56B91 /* GADHD.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = GADHD.entitlements; sourceTree = "<group>"; };
 		64ECB1AF4EFC099754080C8D /* TestSupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestSupport.swift; sourceTree = "<group>"; };
+		69F584E24957F25BD5A2A290 /* MCPServerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPServerTests.swift; sourceTree = "<group>"; };
+		6F1391DBC65AE5CA71726F71 /* AgentsSettingsTab.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentsSettingsTab.swift; sourceTree = "<group>"; };
+		71A51CBDCFEDA97568CCA39A /* AgentToolCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentToolCatalog.swift; sourceTree = "<group>"; };
 		7388DDC47F91E014AAFF0D8D /* AppModelTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModelTests.swift; sourceTree = "<group>"; };
 		74BDE52CFE848C8874804429 /* MenuBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarView.swift; sourceTree = "<group>"; };
 		7511A277C8AC41A8D79CEBC2 /* ManifestStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ManifestStore.swift; sourceTree = "<group>"; };
+		75E3DA2E05A23C6BC0EA1C61 /* AgentOperations.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOperations.swift; sourceTree = "<group>"; };
 		78E01ECA4DD194783E212A59 /* AzureDevOpsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AzureDevOpsTests.swift; sourceTree = "<group>"; };
+		8AFFCF0B5D8BB89368022F9A /* MergeSuggestionsTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergeSuggestionsTests.swift; sourceTree = "<group>"; };
 		8B16F99A8E6B833EBAEF31F4 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		8E3E8C235A5E083212B1BE98 /* MergeSuggestions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergeSuggestions.swift; sourceTree = "<group>"; };
 		920F0580EFD6D53D19E4BB44 /* GADHDTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GADHDTheme.swift; sourceTree = "<group>"; };
 		962E95A1041E65725C1FF8DD /* SQLiteGraphStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SQLiteGraphStore.swift; sourceTree = "<group>"; };
+		9949AC0D14B4E61C16CFB574 /* SKILL.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; path = SKILL.md; sourceTree = "<group>"; };
 		99513CD86C4AD31C31687B1D /* AzureCLIAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AzureCLIAccount.swift; sourceTree = "<group>"; };
 		9E4686B2EC82BAAF1ADBB60C /* UndoHistoryTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UndoHistoryTests.swift; sourceTree = "<group>"; };
 		9FEA99C608FE7086FADABC4C /* WorkspaceLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceLauncher.swift; sourceTree = "<group>"; };
@@ -98,12 +132,20 @@
 		B177087E39C49B7F17B0FA75 /* GADHDAppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GADHDAppModel.swift; sourceTree = "<group>"; };
 		B8EEBFED291627A0A291DDEC /* AutodoStateMachineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutodoStateMachineTests.swift; sourceTree = "<group>"; };
 		C3E0AEE04E578897669BB53A /* LocalEventAPITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalEventAPITests.swift; sourceTree = "<group>"; };
+		C5960EE0F369B004AB7EB666 /* AgentDTOs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentDTOs.swift; sourceTree = "<group>"; };
 		C641C6F8190103629CEDF691 /* KeychainCredentialStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeychainCredentialStore.swift; sourceTree = "<group>"; };
 		CB9299D1E1EA057D688FCB53 /* GADHDApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GADHDApp.swift; sourceTree = "<group>"; };
+		CBDC47C9B447B1DD9979ED46 /* MergeForestTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergeForestTests.swift; sourceTree = "<group>"; };
 		D214C5A5BEE61BB15CE83234 /* WorkSourceAdapter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkSourceAdapter.swift; sourceTree = "<group>"; };
+		D4F46DD867B31D77DEC7436D /* AgentModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentModels.swift; sourceTree = "<group>"; };
 		D8E032B20597509E276634F8 /* UndoHistoryEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UndoHistoryEngine.swift; sourceTree = "<group>"; };
+		DAB52ADB0DD444C3AD49B4C3 /* AgentConnectionSnippets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentConnectionSnippets.swift; sourceTree = "<group>"; };
+		DE5490493B0AFC906D134439 /* MCPRequestHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MCPRequestHandler.swift; sourceTree = "<group>"; };
+		E0AAFE260F70787990A62EC5 /* MergeAgentViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MergeAgentViews.swift; sourceTree = "<group>"; };
+		E0E73BC849E50DD0EB45F5E6 /* AgentRegistry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentRegistry.swift; sourceTree = "<group>"; };
 		E3CCDBBBC27D9EE5E0DECC73 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
 		E3E49718099FEE58FB6C50F2 /* MenuBarWindowController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarWindowController.swift; sourceTree = "<group>"; };
+		E84C19D2411286D992034137 /* AgentOperationsIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentOperationsIntegrationTests.swift; sourceTree = "<group>"; };
 		E9047DA76E4B3407D7A17D55 /* GADHDUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = GADHDUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		EB2D157313EBE7F639BE7D15 /* GitHubCLIAccount.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GitHubCLIAccount.swift; sourceTree = "<group>"; };
 		ED863A7537E8EB3097C5EBA8 /* DomainModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DomainModels.swift; sourceTree = "<group>"; };
@@ -127,6 +169,7 @@
 		059549BE7C926D33A56E9C6B /* Models */ = {
 			isa = PBXGroup;
 			children = (
+				D4F46DD867B31D77DEC7436D /* AgentModels.swift */,
 				ED863A7537E8EB3097C5EBA8 /* DomainModels.swift */,
 				FA2808A257CC507F04D52323 /* GADHDErrors.swift */,
 			);
@@ -137,13 +180,19 @@
 			isa = PBXGroup;
 			children = (
 				2993B19A03418EC95A1E1718 /* AccountSessionTests.swift */,
+				539E4DC6880A22E541E77C01 /* AgentCatalogAndRegistryTests.swift */,
+				E84C19D2411286D992034137 /* AgentOperationsIntegrationTests.swift */,
 				7388DDC47F91E014AAFF0D8D /* AppModelTests.swift */,
 				B8EEBFED291627A0A291DDEC /* AutodoStateMachineTests.swift */,
 				78E01ECA4DD194783E212A59 /* AzureDevOpsTests.swift */,
 				176AC519D1C32ECC79421AA5 /* GitHubClientTests.swift */,
 				C3E0AEE04E578897669BB53A /* LocalEventAPITests.swift */,
+				69F584E24957F25BD5A2A290 /* MCPServerTests.swift */,
+				CBDC47C9B447B1DD9979ED46 /* MergeForestTests.swift */,
+				8AFFCF0B5D8BB89368022F9A /* MergeSuggestionsTests.swift */,
 				367F5C2528AC8F3806301954 /* NegotiatedFixesTests.swift */,
 				2C2E1BCD46FB99898E7C749E /* SQLiteGraphStoreTests.swift */,
+				34ECD07F5BC1F5700C2F089F /* SwiftUIViewSnapshotTests.swift */,
 				64ECB1AF4EFC099754080C8D /* TestSupport.swift */,
 				9E4686B2EC82BAAF1ADBB60C /* UndoHistoryTests.swift */,
 			);
@@ -154,6 +203,7 @@
 			isa = PBXGroup;
 			children = (
 				2190214184135AA4C7078FB2 /* AutodoStateMachine.swift */,
+				4322109B9FB11486ECE96E8A /* MergeForest.swift */,
 				D8E032B20597509E276634F8 /* UndoHistoryEngine.swift */,
 				D214C5A5BEE61BB15CE83234 /* WorkSourceAdapter.swift */,
 			);
@@ -163,9 +213,11 @@
 		19B9BECB8FB63C9E5639616E /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				6F1391DBC65AE5CA71726F71 /* AgentsSettingsTab.swift */,
 				920F0580EFD6D53D19E4BB44 /* GADHDTheme.swift */,
 				332C84ECA0AF7EF07AE967DF /* GitHubTextFormatting.swift */,
 				74BDE52CFE848C8874804429 /* MenuBarView.swift */,
+				E0AAFE260F70787990A62EC5 /* MergeAgentViews.swift */,
 				29B296D34645CAF2454A6790 /* QueuePresentation.swift */,
 				8B16F99A8E6B833EBAEF31F4 /* SettingsView.swift */,
 			);
@@ -182,6 +234,21 @@
 			name = Products;
 			sourceTree = "<group>";
 		};
+		33A0D2D6305AB3A0E7F29BB7 /* Agents */ = {
+			isa = PBXGroup;
+			children = (
+				DAB52ADB0DD444C3AD49B4C3 /* AgentConnectionSnippets.swift */,
+				C5960EE0F369B004AB7EB666 /* AgentDTOs.swift */,
+				5AA1DC5A645772877ECF2104 /* AgentOperation.swift */,
+				75E3DA2E05A23C6BC0EA1C61 /* AgentOperations.swift */,
+				E0E73BC849E50DD0EB45F5E6 /* AgentRegistry.swift */,
+				71A51CBDCFEDA97568CCA39A /* AgentToolCatalog.swift */,
+				8E3E8C235A5E083212B1BE98 /* MergeSuggestions.swift */,
+				41920AEF2BDF92273606ECBC /* MergeUndoNotice.swift */,
+			);
+			path = Agents;
+			sourceTree = "<group>";
+		};
 		373055042B0BE43741F87BB3 /* API */ = {
 			isa = PBXGroup;
 			children = (
@@ -196,6 +263,7 @@
 				64B607266FC561B73FD56B91 /* GADHD.entitlements */,
 				1C7E05C9F7EA839241014B58 /* Info.plist */,
 				3E9514AB4A55DEB3F85372E3 /* PrivacyInfo.xcprivacy */,
+				B18650AECC9653E1CD85E81A /* Skill */,
 			);
 			path = Resources;
 			sourceTree = "<group>";
@@ -232,11 +300,13 @@
 		71FC8FECA87579C157FC44FC /* GADHD */ = {
 			isa = PBXGroup;
 			children = (
+				33A0D2D6305AB3A0E7F29BB7 /* Agents */,
 				373055042B0BE43741F87BB3 /* API */,
 				71C897F62AEB7063F34746C7 /* App */,
 				4B64607151EFDAFDE661DF44 /* AzureDevOps */,
 				1707124C33E203D9D1520000 /* Engine */,
 				DEC7F4C1D0270BA1F0BA5749 /* GitHub */,
+				83EB6704512DA4EFE7160FBE /* MCP */,
 				059549BE7C926D33A56E9C6B /* Models */,
 				FA9A38A5F01264B6F261DA19 /* Networking */,
 				4002451FD5C9C5BD65B59FC5 /* Resources */,
@@ -252,6 +322,23 @@
 				E3CCDBBBC27D9EE5E0DECC73 /* libsqlite3.tbd */,
 			);
 			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		83EB6704512DA4EFE7160FBE /* MCP */ = {
+			isa = PBXGroup;
+			children = (
+				5D1DB8608A3362A7616D685F /* MCPProtocol.swift */,
+				DE5490493B0AFC906D134439 /* MCPRequestHandler.swift */,
+			);
+			path = MCP;
+			sourceTree = "<group>";
+		};
+		B18650AECC9653E1CD85E81A /* Skill */ = {
+			isa = PBXGroup;
+			children = (
+				F19F456BD410B39AF49FBEE6 /* gadhd */,
+			);
+			path = Skill;
 			sourceTree = "<group>";
 		};
 		B8FA860AA6F339421D3B911B /* Storage */ = {
@@ -283,6 +370,14 @@
 				7CD87725C31BD1B1C92BF943 /* Frameworks */,
 				2F9B70800169083F94007538 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		F19F456BD410B39AF49FBEE6 /* gadhd */ = {
+			isa = PBXGroup;
+			children = (
+				9949AC0D14B4E61C16CFB574 /* SKILL.md */,
+			);
+			path = gadhd;
 			sourceTree = "<group>";
 		};
 		FA9A38A5F01264B6F261DA19 /* Networking */ = {
@@ -396,6 +491,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				225628E15D7F01824EB56826 /* PrivacyInfo.xcprivacy in Resources */,
+				E10E9C2A23196130D31CF9A9 /* SKILL.md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -407,6 +503,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				998C8C7A7E1044732E72BEB3 /* AccountSession.swift in Sources */,
+				C40516BA79953F91C9454364 /* AgentConnectionSnippets.swift in Sources */,
+				F37E67360729878EC8BB0574 /* AgentDTOs.swift in Sources */,
+				CE8CE7AC5B4403EF0D518D67 /* AgentModels.swift in Sources */,
+				740881A9412E56EABDD41422 /* AgentOperation.swift in Sources */,
+				0A90A35DEC8BCEE0402C7A69 /* AgentOperations.swift in Sources */,
+				F5CC4994D5C9C8BA8FF05FB3 /* AgentRegistry.swift in Sources */,
+				849C7BE065994A56EFC772D2 /* AgentToolCatalog.swift in Sources */,
+				492EFA50DC1EC28526572B72 /* AgentsSettingsTab.swift in Sources */,
 				2B4A3A40E03229F91EE4A51F /* AutodoStateMachine.swift in Sources */,
 				C4FF022A8D9FDCA07C456B5E /* AzureCLIAccount.swift in Sources */,
 				F20B51CE1227944C1940DF4F /* AzureDevOpsClient.swift in Sources */,
@@ -422,9 +526,15 @@
 				BE3B9E2D2094A6841FEC5DAD /* HTTPTransport.swift in Sources */,
 				6E2F16C58E18BBE56FE5BEAE /* KeychainCredentialStore.swift in Sources */,
 				F6A181A09C783D0063447EB5 /* LocalEventAPIServer.swift in Sources */,
+				8433E1FA32F1868CFD69FCAA /* MCPProtocol.swift in Sources */,
+				4CD7C28E02752839A5DC2430 /* MCPRequestHandler.swift in Sources */,
 				F68412CAACAAACADA1F07671 /* ManifestStore.swift in Sources */,
 				4F9F8618B1BCC8E64B31DD08 /* MenuBarView.swift in Sources */,
 				201506D815C036CAEF9B246B /* MenuBarWindowController.swift in Sources */,
+				FC513F6AB282106D4606AC3B /* MergeAgentViews.swift in Sources */,
+				29FA2ACAA3B76A955F9FF177 /* MergeForest.swift in Sources */,
+				684BAD70B0C7735497D5A85A /* MergeSuggestions.swift in Sources */,
+				283D400F8B72D099EA45B952 /* MergeUndoNotice.swift in Sources */,
 				D53618B3EB0B0D66A233F5D8 /* ProcessRunner.swift in Sources */,
 				53E7F156A22ED824A80929A9 /* QueuePresentation.swift in Sources */,
 				3FAEFB23EEA8EA9E7CB5F3B9 /* SQLiteGraphStore.swift in Sources */,
@@ -448,13 +558,19 @@
 			buildActionMask = 2147483647;
 			files = (
 				844C4CB56440B9F145546E7E /* AccountSessionTests.swift in Sources */,
+				4DDB90F61065F0CD9721946B /* AgentCatalogAndRegistryTests.swift in Sources */,
+				3C88561A46C81DA597E1B1C7 /* AgentOperationsIntegrationTests.swift in Sources */,
 				42F7701DBC5B91BBE2E311F5 /* AppModelTests.swift in Sources */,
 				C8A5DFBEB0A3C90E7170C691 /* AutodoStateMachineTests.swift in Sources */,
 				0AD08C44CC4C686D78F553AC /* AzureDevOpsTests.swift in Sources */,
 				D8513D4FF03292544575CF2E /* GitHubClientTests.swift in Sources */,
 				A9EE7A2C05665C3C3AC82B33 /* LocalEventAPITests.swift in Sources */,
+				4879C41EF8D056AD7C0EE2CF /* MCPServerTests.swift in Sources */,
+				7F29AC4809AE6C5FEFE5ADC0 /* MergeForestTests.swift in Sources */,
+				DDF3B02C8D71A3701FF34821 /* MergeSuggestionsTests.swift in Sources */,
 				997449F22897AA81F8C84AD5 /* NegotiatedFixesTests.swift in Sources */,
 				C4F37A43F0DAFD4FFBCC86F9 /* SQLiteGraphStoreTests.swift in Sources */,
+				E6D3F379FB7A2CAB04517F64 /* SwiftUIViewSnapshotTests.swift in Sources */,
 				F6334ABBC85BFAAF920127EC /* TestSupport.swift in Sources */,
 				91EB54B6CBC2AD9CD73FD044 /* UndoHistoryTests.swift in Sources */,
 			);

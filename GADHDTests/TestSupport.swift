@@ -226,6 +226,7 @@ final class MemoryCredentialStore: CredentialStoring, @unchecked Sendable {
 @MainActor
 final class MemoryManifestStore: AppManifestStoring {
     private var storedManifest: AppManifest?
+    private(set) var saveCount = 0
 
     init(manifest: AppManifest) {
         self.storedManifest = manifest
@@ -236,6 +237,7 @@ final class MemoryManifestStore: AppManifestStoring {
     }
 
     func save(_ manifest: AppManifest) throws {
+        saveCount += 1
         storedManifest = manifest
     }
 

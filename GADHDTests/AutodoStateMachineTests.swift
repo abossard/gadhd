@@ -340,6 +340,74 @@ struct AutodoStateMachineTests {
         #expect(acted.lastMyActivityAt == tMyAct)
         #expect(acted.lastOtherActivityAt == tOtherComment)
     }
+
+    @Test(arguments: CommandActorCase.allCases)
+    func attributesAgentTouchesWithoutChangingTransitionBehavior(
+        _ testCase: CommandActorCase
+    ) throws {
+        let now = Date(timeIntervalSince1970: 1_780_000_000)
+        let task = testWorkTask(id: "gh:actor", updatedAt: now)
+        let user = try AutodoStateMachine.transition(
+            task,
+            on: .act(at: now.addingTimeInterval(60))
+        ).get()
+        let attributed = try AutodoStateMachine.transition(
+            task,
+            on: .act(at: now.addingTimeInterval(60)),
+            actor: testCase.actor
+        ).get()
+
+        #expect(attributed.task.lifecycle == user.task.lifecycle)
+        #expect(attributed.task.rankTimestamp == user.task.rankTimestamp)
+        #expect(attributed.task.currentLine?.origin == user.task.currentLine?.origin)
+        #expect(attributed.task.currentLine?.startAt == user.task.currentLine?.startAt)
+        #expect(attributed.sealedLines == user.sealedLines)
+        #expect(attributed.createdLines.map(\.origin) == user.createdLines.map(\.origin))
+        #expect(attributed.createdLines.map(\.startAt) == user.createdLines.map(\.startAt))
+        let event = try #require(
+            attributed.graphEvents.first {
+                $0.eventType == "touch_act"
+            }
+        )
+        #expect(event.agentID == testCase.expectedAgentID)
+        #expect(event.provider == (testCase.expectedAgentID == nil ? task.source : .local))
+    }
+
+    @Test(arguments: [nil, "lead-id"])
+    func encodesMergeStateOnlyWhenPresent(_ mergedInto: String?) throws {
+        var task = testWorkTask(id: "gh:encoded")
+        task.mergedInto = mergedInto
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let data = try encoder.encode(task)
+        let object = try #require(
+            try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        )
+
+        if let mergedInto {
+            #expect(object["mergedInto"] as? String == mergedInto)
+        } else {
+            #expect(object["mergedInto"] == nil)
+        }
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        #expect(try decoder.decode(WorkTask.self, from: data).mergedInto == mergedInto)
+    }
+}
+
+struct CommandActorCase: Sendable, CustomTestStringConvertible {
+    let actor: CommandActor
+    let expectedAgentID: String?
+
+    var testDescription: String { expectedAgentID ?? "user" }
+
+    static var allCases: [CommandActorCase] {
+        [
+            CommandActorCase(actor: .user, expectedAgentID: nil),
+            CommandActorCase(actor: .agent(id: "agent-1"), expectedAgentID: "agent-1")
+        ]
+    }
 }
 
 enum IgnoredActorCase: CaseIterable, Sendable {

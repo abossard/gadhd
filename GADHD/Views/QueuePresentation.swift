@@ -118,6 +118,16 @@ enum SelectionMoveDirection: Sendable {
     case next
 }
 
+struct QueueSearchMatch: Identifiable, Equatable, Sendable {
+    let matchedTaskID: String
+    let leadID: String
+    let task: WorkTask
+
+    var id: String { leadID }
+    var itemID: String { leadID }
+    var displayedTaskID: String { leadID }
+}
+
 /// Pure presentation buffer owned by `GADHDAppModel` (DP8).
 /// Uses explicit `PresentationUpdateCause` rather than fragile view-layer heuristics, and partitions
 /// lanes strictly through `AutodoStateMachine.lane(for:isPinned:)` (single source of truth).
@@ -125,11 +135,15 @@ struct QueuePresentation: Equatable, Sendable {
     private(set) var displayedItems: [WorkTask]
     private(set) var pendingItems: [WorkTask]?
     private(set) var pendingUpdateCount: Int
+    private(set) var allItems: [WorkTask]
+    private var pendingAllItems: [WorkTask]?
 
     init(items: [WorkTask] = []) {
-        self.displayedItems = items
+        self.allItems = items
+        self.displayedItems = Self.presentedItems(from: items)
         self.pendingItems = nil
         self.pendingUpdateCount = 0
+        self.pendingAllItems = nil
     }
 
     var hasPendingUpdates: Bool {
@@ -138,42 +152,63 @@ struct QueuePresentation: Equatable, Sendable {
 
     mutating func reconcile(
         incoming: [WorkTask],
+        allItems: [WorkTask]? = nil,
         cause: PresentationUpdateCause
     ) {
+        let sourceItems = allItems ?? incoming
+        let sourceForest = MergeForest(tasks: sourceItems)
+        var seenRootIDs = Set<String>()
+        let visibleRootIDs = incoming
+            .map { sourceForest.root(of: $0.id) }
+            .filter { seenRootIDs.insert($0).inserted }
+        let nextDisplayedItems = Self.presentedItems(
+            from: sourceItems,
+            orderedRootIDs: visibleRootIDs
+        )
+
         switch cause {
         case .localAction, .filterOrSourceChange, .userRefresh:
-            displayedItems = incoming
+            self.allItems = sourceItems
+            displayedItems = nextDisplayedItems
             pendingItems = nil
             pendingUpdateCount = 0
+            pendingAllItems = nil
             return
         case .backgroundSync:
             if displayedItems.isEmpty {
-                displayedItems = incoming
+                self.allItems = sourceItems
+                displayedItems = nextDisplayedItems
                 pendingItems = nil
                 pendingUpdateCount = 0
+                pendingAllItems = nil
                 return
             }
-            if incoming == displayedItems {
+            if sourceItems == self.allItems && nextDisplayedItems == displayedItems {
                 pendingItems = nil
                 pendingUpdateCount = 0
+                pendingAllItems = nil
                 return
             }
             // Immediate surface ONLY when a brand-new unacknowledged surge arrived during background sync
             let oldSurgeIDs = Set(displayedItems.compactMap { $0.attention?.externalEventID })
-            let newSurgeIDs = Set(incoming.compactMap { $0.attention?.externalEventID })
+            let newSurgeIDs = Set(nextDisplayedItems.compactMap { $0.attention?.externalEventID })
             if !newSurgeIDs.subtracting(oldSurgeIDs).isEmpty {
-                displayedItems = incoming
+                self.allItems = sourceItems
+                displayedItems = nextDisplayedItems
                 pendingItems = nil
                 pendingUpdateCount = 0
+                pendingAllItems = nil
                 return
             }
-            let delta = Self.changedItemCount(from: displayedItems, to: incoming)
+            let delta = Self.changedItemCount(from: self.allItems, to: sourceItems)
             if delta == 0 {
                 pendingItems = nil
                 pendingUpdateCount = 0
+                pendingAllItems = nil
                 return
             }
-            pendingItems = incoming
+            pendingItems = nextDisplayedItems
+            pendingAllItems = sourceItems
             pendingUpdateCount = delta
         }
     }
@@ -183,6 +218,26 @@ struct QueuePresentation: Equatable, Sendable {
         displayedItems = pendingItems
         self.pendingItems = nil
         pendingUpdateCount = 0
+        if let pendingAllItems {
+            allItems = pendingAllItems
+        }
+        self.pendingAllItems = nil
+    }
+
+    func memberItems(of taskID: String) -> [WorkTask] {
+        let forest = MergeForest(tasks: allItems)
+        let tasksByID = Dictionary(allItems.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        return forest.members(of: taskID).compactMap { tasksByID[$0] }
+    }
+
+    func directMemberItems(of taskID: String) -> [WorkTask] {
+        let forest = MergeForest(tasks: allItems)
+        let tasksByID = Dictionary(allItems.map { ($0.id, $0) }, uniquingKeysWith: { _, latest in latest })
+        return forest.directMembers(of: taskID).compactMap { tasksByID[$0] }
+    }
+
+    func searchMatches(query: String) -> [QueueSearchMatch] {
+        Self.searchMatches(in: allItems, query: query)
     }
 
     func actingItems(pinnedIDs: Set<String> = []) -> [WorkTask] {
@@ -285,6 +340,117 @@ struct QueuePresentation: Equatable, Sendable {
 
     static func updatesAvailableText(_ count: Int) -> String {
         count == 1 ? "1 update available" : "\(String(count)) updates available"
+    }
+
+    static func visibleItems(
+        from tasks: [WorkTask],
+        filters: AssignedItemFilters,
+        query: String
+    ) -> [WorkTask] {
+        let matches = searchMatches(in: tasks, query: query)
+        let hasSearch = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let rootIDs: Set<String>
+        if hasSearch {
+            rootIDs = Set(
+                matches
+                    .filter { filters.allows($0.task) }
+                    .map(\.leadID)
+            )
+        } else {
+            let forest = MergeForest(tasks: tasks)
+            rootIDs = Set(
+                matches
+                    .filter { !forest.isHidden($0.task.id) && filters.allows($0.task) }
+                    .map(\.leadID)
+            )
+        }
+        return presentedItems(from: tasks, visibleRootIDs: rootIDs)
+    }
+
+    static func searchMatches(
+        in tasks: [WorkTask],
+        query: String
+    ) -> [QueueSearchMatch] {
+        let forest = MergeForest(tasks: tasks)
+        return tasks.compactMap { task in
+            guard AssignedItemFilters.matchesSearch(task, query: query) else {
+                return nil
+            }
+            return QueueSearchMatch(
+                matchedTaskID: task.id,
+                leadID: forest.root(of: task.id),
+                task: task
+            )
+        }
+    }
+
+    static func presentedItems(
+        from tasks: [WorkTask],
+        visibleRootIDs: Set<String>? = nil
+    ) -> [WorkTask] {
+        let forest = MergeForest(tasks: tasks)
+        let roots = visibleRootIDs
+            ?? Set(tasks.map { forest.root(of: $0.id) })
+        var seen = Set<String>()
+        let orderedRootIDs = tasks.compactMap { task -> String? in
+            let rootID = forest.root(of: task.id)
+            guard roots.contains(rootID), seen.insert(rootID).inserted else { return nil }
+            return rootID
+        }
+        return presentedItems(from: tasks, orderedRootIDs: orderedRootIDs)
+    }
+
+    private static func presentedItems(
+        from tasks: [WorkTask],
+        orderedRootIDs: [String]
+    ) -> [WorkTask] {
+        let forest = MergeForest(tasks: tasks)
+        let tasksByID = Dictionary(
+            tasks.map { ($0.id, $0) },
+            uniquingKeysWith: { _, latest in latest }
+        )
+        return orderedRootIDs.compactMap { rootID in
+            guard var presented = tasksByID[rootID] else { return nil }
+            // A lead with no alert uses its strongest member alert to choose its effective lane.
+            if presented.attention == nil {
+                presented.attention = forest.members(of: rootID)
+                    .compactMap { tasksByID[$0]?.attention }
+                    .max { $0.occurredAt < $1.occurredAt }
+            }
+            return presented
+        }
+    }
+
+    static func rolledUpCounts(
+        _ counts: [String: ItemCounts],
+        in forest: MergeForest
+    ) -> [String: ItemCounts] {
+        var result: [String: ItemCounts] = [:]
+        for (taskID, count) in counts {
+            let leadID = forest.root(of: taskID)
+            result[leadID] = (result[leadID] ?? .zero).adding(count)
+        }
+        return result
+    }
+
+    static func rolledUpCounts(
+        for leadID: String,
+        counts: [String: ItemCounts],
+        forest: MergeForest
+    ) -> ItemCounts {
+        let rootID = forest.root(of: leadID)
+        return counts.reduce(into: ItemCounts.zero) { total, entry in
+            if forest.root(of: entry.key) == rootID {
+                total = total.adding(entry.value)
+            }
+        }
+    }
+
+    static func rolledUpCounts(
+        counts: [String: ItemCounts],
+        tasks: [WorkTask]
+    ) -> [String: ItemCounts] {
+        rolledUpCounts(counts, in: MergeForest(tasks: tasks))
     }
 
     private static func changedItemCount(

@@ -20,6 +20,9 @@ final class GADHDAppModel {
     private let deferDelayProvider: any DeferDelayProviding
     private let workspaceLauncher: any WorkspaceLaunching
     private let launchConfig: LaunchConfiguration
+    private let agentRegistry: AgentRegistry
+    private let agentClock: @MainActor () -> Date
+    private let agentRateLimit: AgentRateLimit
 
     private var initialLoadTask: Task<Void, Never>?
     private var refreshTask: Task<Void, Never>?
@@ -48,6 +51,8 @@ final class GADHDAppModel {
     private var allowsStateWrites = true
     private var hasCompletedInitialLoad = false
     private var closedArchiveLoadedForScope: Set<String> = []
+    private var lastPersistedAgentUseByID: [String: Date] = [:]
+    @ObservationIgnored private var agentOperations: AgentOperations!
 
     private(set) var manifest: AppManifest
     private(set) var tasks: [WorkTask] = []
@@ -72,6 +77,10 @@ final class GADHDAppModel {
     private(set) var requiresStateReset = false
     private(set) var clockNow = Date()
     private(set) var undoHistory = UndoHistoryEngine(capacity: 100)
+    private(set) var itemCounts: [String: ItemCounts] = [:]
+    private(set) var pendingAgentActions: [PendingAgentAction] = []
+    private(set) var agentAuditLog: [AgentAuditEntry] = []
+    private(set) var mergeUndoNotice: MergeUndoNotice?
 
     var selectedItemID: String?
     var searchQuery = "" {
@@ -93,7 +102,10 @@ final class GADHDAppModel {
         workspaceLauncher: any WorkspaceLaunching = MacWorkspaceLauncher(),
         launchConfig: LaunchConfiguration = LaunchConfiguration(),
         initialGraphStoreWarning: String? = nil,
-        sourceAdapters: [any WorkSourceAdapter] = []
+        sourceAdapters: [any WorkSourceAdapter] = [],
+        agentRegistry: AgentRegistry = AgentRegistry(),
+        agentClock: @escaping @MainActor () -> Date = Date.init,
+        agentRateLimit: AgentRateLimit = .standard
     ) {
         self.manifestStore = manifestStore
         self.graphStore = graphStore
@@ -104,6 +116,9 @@ final class GADHDAppModel {
         self.deferDelayProvider = deferDelayProvider
         self.workspaceLauncher = workspaceLauncher
         self.launchConfig = launchConfig
+        self.agentRegistry = agentRegistry
+        self.agentClock = agentClock
+        self.agentRateLimit = agentRateLimit
         self.graphStoreError = initialGraphStoreWarning
 
         do {
@@ -114,6 +129,11 @@ final class GADHDAppModel {
             self.requiresStateReset = true
             self.manifestError = "Saved settings cannot be read. Reset them after the app preserves a backup."
         }
+        self.agentOperations = AgentOperations(
+            port: self,
+            clock: agentClock,
+            rateLimit: agentRateLimit
+        )
     }
 
     static func live() -> GADHDAppModel {
@@ -189,6 +209,71 @@ final class GADHDAppModel {
         manifest.adoOrganizations
     }
 
+    var agents: [AgentGrant] {
+        manifest.agents
+    }
+
+    var rolledUpItemCounts: [String: ItemCounts] {
+        QueuePresentation.rolledUpCounts(
+            itemCounts,
+            in: MergeForest(tasks: tasks)
+        )
+    }
+
+    var mergeSuggestions: [MergeSuggestion] {
+        MergeSuggestions.calculate(
+            visibleRoots: presentation.displayedItems,
+            allTasks: tasks,
+            dismissedPairKeys: manifest.dismissedMergeSuggestions
+        )
+    }
+
+    func recentAgentEvents(
+        forTaskID taskID: String,
+        limit: Int = 10
+    ) async throws -> [AgentRecentEvent] {
+        try await graphStore.recentAgentEvents(taskID: taskID, limit: limit)
+    }
+
+    func dismissMergeSuggestion(pairKey: String) {
+        guard !manifest.dismissedMergeSuggestions.contains(pairKey) else { return }
+        manifest.dismissedMergeSuggestions.append(pairKey)
+        manifest.dismissedMergeSuggestions.sort()
+        persistManifest()
+    }
+
+    func dismissMergeUndoNotice() {
+        mergeUndoNotice = nil
+    }
+
+    func undoFromMergeNotice() {
+        guard let notice = mergeUndoNotice,
+              notice.cursorBefore + 1 == undoHistory.cursor,
+              canUndo
+        else {
+            return
+        }
+        undo()
+    }
+
+    func mergeTargets(for taskID: String) -> [WorkTask] {
+        let forest = MergeForest(tasks: tasks)
+        let rootID = forest.root(of: taskID)
+        let excluded = Set([rootID] + forest.members(of: rootID))
+        return presentation.displayedItems
+            .filter {
+                !excluded.contains($0.id)
+                    && !forest.isHidden($0.id)
+                    && $0.lifecycle != .acting
+            }
+            .sorted {
+                GitHubTextFormatting.plainTitle($0.title)
+                    .localizedCaseInsensitiveCompare(
+                        GitHubTextFormatting.plainTitle($1.title)
+                    ) == .orderedAscending
+            }
+    }
+
     var hasConnectedRemoteSource: Bool {
         manifest.githubAccount != nil || !manifest.adoOrganizations.isEmpty || !sourceAdapters.isEmpty
     }
@@ -234,22 +319,31 @@ final class GADHDAppModel {
     }
 
     var visibleTasks: [WorkTask] {
-        let query = searchQuery
-        let filtered = tasks.filter { task in
-            manifest.filters.allows(task)
-                && AssignedItemFilters.matchesSearch(task, query: query)
-        }
-        return AutodoStateMachine.sortTasks(filtered, pinnedIDs: pinnedSet)
+        let visible = QueuePresentation.visibleItems(
+            from: tasks,
+            filters: manifest.filters,
+            query: searchQuery
+        )
+        return AutodoStateMachine.sortTasks(visible, pinnedIDs: pinnedSet)
+    }
+
+    var searchMatches: [QueueSearchMatch] {
+        QueuePresentation.searchMatches(in: tasks, query: searchQuery)
+            .filter { manifest.filters.allows($0.task) }
     }
 
     var actingTask: WorkTask? {
-        tasks.first { $0.lifecycle == .acting }
+        let forest = MergeForest(tasks: tasks)
+        return tasks.first {
+            $0.lifecycle == .acting && !forest.isHidden($0.id)
+        }
     }
 
     /// Soonest wake-up first. A task without a stored wake-up time goes last.
     var deferredTasks: [WorkTask] {
-        tasks
-            .filter { $0.lifecycle == .deferred }
+        let forest = MergeForest(tasks: tasks)
+        return tasks
+            .filter { $0.lifecycle == .deferred && !forest.isHidden($0.id) }
             .sorted {
                 let lhs = $0.deferUntil ?? .distantFuture
                 let rhs = $1.deferUntil ?? .distantFuture
@@ -259,15 +353,19 @@ final class GADHDAppModel {
 
     /// Most recently touched first.
     var forgottenTasks: [WorkTask] {
-        tasks
-            .filter { $0.lifecycle == .forgotten }
+        let forest = MergeForest(tasks: tasks)
+        return tasks
+            .filter { $0.lifecycle == .forgotten && !forest.isHidden($0.id) }
             .sorted {
                 $0.rankTimestamp == $1.rankTimestamp ? $0.id < $1.id : $0.rankTimestamp > $1.rankTimestamp
             }
     }
 
     var pinnedItemCount: Int {
-        let existingIDs = Set(tasks.map(\.id))
+        let forest = MergeForest(tasks: tasks)
+        let existingIDs = Set(
+            tasks.filter { !forest.isHidden($0.id) }.map(\.id)
+        )
         return manifest.pinnedItemIDs.filter { existingIDs.contains($0) }.count
     }
 
@@ -358,7 +456,11 @@ final class GADHDAppModel {
     func loadGraphState() async {
         activeDatabasePath = await graphStore.databasePath()
         do {
-            let loaded = try await graphStore.loadTasks()
+            var loaded = try await graphStore.loadTasks()
+            if CommandLine.arguments.contains("--ui-test-seed-b2"), loaded.isEmpty {
+                try await seedB2UITestData()
+                loaded = try await graphStore.loadTasks()
+            }
             // Merge rather than clobber if local mutations ran before disk load completed
             if tasks.isEmpty {
                 tasks = AutodoStateMachine.sortTasks(loaded, pinnedIDs: pinnedSet)
@@ -377,8 +479,13 @@ final class GADHDAppModel {
             }
             workspaceBindings = Self.sortedBindings(Array(bindingsByScope.values))
             todaySummary = try await graphStore.todayWorkSummary(now: Date())
+            itemCounts = try await graphStore.itemCounts()
             hasCompletedInitialLoad = true
             reconcilePresentation(cause: .localAction)
+            seedPendingAgentActionForUITests()
+            if CommandLine.arguments.contains("--ui-test-seed-b2") {
+                selectedItemID = tasks.first { $0.number == 75 }?.id
+            }
             syncActingTicker()
         } catch {
             hasCompletedInitialLoad = true
@@ -406,6 +513,188 @@ final class GADHDAppModel {
         }
     }
 
+    // MARK: - Agent Grants and Operations
+
+    func mintAgent(
+        name: String,
+        scopes: Set<AgentScope>,
+        confirmScopes: Set<AgentScope>
+    ) throws -> MintedAgent {
+        let minted = try agentRegistry.mint(
+            name: name,
+            scopes: scopes,
+            confirmScopes: confirmScopes,
+            now: agentClock()
+        )
+        manifest.agents.append(minted.grant)
+        persistManifest()
+        return minted
+    }
+
+    @discardableResult
+    func revokeAgent(id: String, at now: Date? = nil) -> Bool {
+        guard let index = manifest.agents.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        manifest.agents[index] = agentRegistry.revoke(
+            manifest.agents[index],
+            at: now ?? agentClock()
+        )
+        pendingAgentActions.removeAll { $0.agentID == id }
+        persistManifest()
+        return true
+    }
+
+    @discardableResult
+    func updateAgent(
+        id: String,
+        scopes: Set<AgentScope>,
+        confirmScopes: Set<AgentScope>
+    ) -> Bool {
+        guard let index = manifest.agents.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        manifest.agents[index] = agentRegistry.update(
+            manifest.agents[index],
+            scopes: scopes,
+            confirmScopes: confirmScopes
+        )
+        pendingAgentActions.removeAll { pending in
+            pending.agentID == id && !scopes.contains(pending.operation.scope)
+        }
+        persistManifest()
+        return true
+    }
+
+    func performAgentOperation(
+        _ operation: AgentOperation,
+        token: String
+    ) async throws -> AgentOutcome {
+        await awaitInitialLoad()
+        guard let grant = agentRegistry.grant(
+            for: token,
+            in: manifest.agents
+        ) else {
+            throw AgentOperationError.unavailable(
+                "This agent token is not available."
+            )
+        }
+        touchAgentUse(grant)
+        do {
+            let outcome = try await agentOperations.perform(
+                operation,
+                as: grant
+            )
+            appendAgentAudit(
+                grant: grant,
+                operation: operation,
+                outcome: outcome.auditDescription
+            )
+            return outcome
+        } catch {
+            appendAgentAudit(
+                grant: grant,
+                operation: operation,
+                outcome: error.localizedDescription
+            )
+            throw error
+        }
+    }
+
+    func approvePendingAgentAction(id: String) async throws -> AgentOutcome {
+        purgeExpiredPendingAgentActions(at: agentClock())
+        guard let index = pendingAgentActions.firstIndex(where: { $0.id == id }) else {
+            throw AgentOperationError.unavailable("This pending action expired or was removed.")
+        }
+        let pending = pendingAgentActions[index]
+        guard let grant = agents.first(where: { $0.id == pending.agentID }) else {
+            pendingAgentActions.remove(at: index)
+            throw AgentOperationError.grantRevoked
+        }
+        pendingAgentActions.remove(at: index)
+        touchAgentUse(grant)
+        do {
+            let outcome = try await agentOperations.perform(
+                pending.operation,
+                as: grant,
+                skipConfirmation: true
+            )
+            appendAgentAudit(
+                grant: grant,
+                operation: pending.operation,
+                outcome: outcome.auditDescription
+            )
+            return outcome
+        } catch {
+            appendAgentAudit(
+                grant: grant,
+                operation: pending.operation,
+                outcome: error.localizedDescription
+            )
+            throw error
+        }
+    }
+
+    @discardableResult
+    func dismissPendingAgentAction(id: String) -> Bool {
+        purgeExpiredPendingAgentActions(at: agentClock())
+        guard let index = pendingAgentActions.firstIndex(where: { $0.id == id }) else {
+            return false
+        }
+        let pending = pendingAgentActions.remove(at: index)
+        if let grant = agents.first(where: { $0.id == pending.agentID }) {
+            appendAgentAudit(
+                grant: grant,
+                operation: pending.operation,
+                outcome: "dismissed"
+            )
+        }
+        return true
+    }
+
+    private func touchAgentUse(_ grant: AgentGrant) {
+        let now = agentClock()
+        guard let index = manifest.agents.firstIndex(where: { $0.id == grant.id }) else {
+            return
+        }
+        manifest.agents[index] = agentRegistry.touch(
+            manifest.agents[index],
+            at: now
+        )
+        if let lastPersisted = lastPersistedAgentUseByID[grant.id],
+           now.timeIntervalSince(lastPersisted) < 60
+        {
+            return
+        }
+        lastPersistedAgentUseByID[grant.id] = now
+        persistManifest()
+    }
+
+    private func appendAgentAudit(
+        grant: AgentGrant,
+        operation: AgentOperation,
+        outcome: String
+    ) {
+        agentAuditLog.append(
+            AgentAuditEntry(
+                time: agentClock(),
+                agentID: grant.id,
+                tool: operation.toolName,
+                itemID: operation.itemID,
+                outcome: outcome
+            )
+        )
+        if agentAuditLog.count > 200 {
+            agentAuditLog.removeFirst(agentAuditLog.count - 200)
+        }
+    }
+
+    private func purgeExpiredPendingAgentActions(at now: Date) {
+        pendingAgentActions.removeAll {
+            now.timeIntervalSince($0.createdAt) >= AgentOperations.pendingLifetime
+        }
+    }
+
     // MARK: - Autodo Finite State Engine Actions
 
     @discardableResult
@@ -423,12 +712,24 @@ final class GADHDAppModel {
 
     /// Makes `taskID` the one acting task. The engine stops any other acting task in the same batch.
     /// The launch of the workspace runs after the state change. A launch failure never undoes `acting`.
-    func act(taskID: String, launchContext: Bool = true, at now: Date = Date()) {
-        guard let target = tasks.first(where: { $0.id == taskID }),
-              case .success(let outputs) = AutodoStateMachine.act(on: taskID, allTasks: tasks, at: now)
+    func act(
+        taskID: String,
+        launchContext: Bool = true,
+        actor: CommandActor = .user,
+        at now: Date = Date()
+    ) {
+        guard lifecycleAction(.act, isAllowedOn: taskID),
+              let target = tasks.first(where: { $0.id == taskID }),
+              case .success(let outputs) = AutodoStateMachine.act(
+                on: taskID,
+                allTasks: tasks,
+                at: now,
+                actor: actor
+              )
         else {
             return
         }
+        actionError = nil
         recordUndo("Act: \(target.shortTitle)", transitions: outputs, ownsAttentionChange: true, at: now) {
             applyLocalTransitions(outputs)
         }
@@ -439,13 +740,14 @@ final class GADHDAppModel {
         }
     }
 
-    func unAct(taskID: String, at now: Date = Date()) {
-        perform(.unAct(at: now), on: taskID, undoLabel: "Un-act", at: now)
+    func unAct(taskID: String, actor: CommandActor = .user, at now: Date = Date()) {
+        perform(.unAct(at: now), on: taskID, actor: actor, undoLabel: "Un-act", at: now)
     }
 
     /// Draws the delay once. A task that is already deferred keeps its stored wake-up time.
-    func deferTask(taskID: String, at now: Date = Date()) {
-        guard let target = tasks.first(where: { $0.id == taskID }),
+    func deferTask(taskID: String, actor: CommandActor = .user, at now: Date = Date()) {
+        guard lifecycleAction(.defer, isAllowedOn: taskID),
+              let target = tasks.first(where: { $0.id == taskID }),
               target.lifecycle == .idle || target.lifecycle == .acting
         else {
             return
@@ -454,23 +756,43 @@ final class GADHDAppModel {
             minHours: manifest.preferences.deferMinHours,
             maxHours: manifest.preferences.deferMaxHours
         )
-        perform(.deferWork(until: now.addingTimeInterval(delay), at: now), on: taskID, undoLabel: "Defer", at: now)
+        perform(
+            .deferWork(until: now.addingTimeInterval(delay), at: now),
+            on: taskID,
+            actor: actor,
+            undoLabel: "Defer",
+            at: now
+        )
     }
 
-    func forgetTask(taskID: String, at now: Date = Date()) {
-        perform(.forget(at: now), on: taskID, undoLabel: "Forget", at: now, dropsPin: true)
+    func forgetTask(taskID: String, actor: CommandActor = .user, at now: Date = Date()) {
+        perform(
+            .forget(at: now),
+            on: taskID,
+            actor: actor,
+            undoLabel: "Forget",
+            at: now,
+            dropsPin: true
+        )
     }
 
-    func unforgetTask(taskID: String, at now: Date = Date()) {
-        perform(.unforget(at: now), on: taskID, undoLabel: "Unforget", at: now)
+    func unforgetTask(taskID: String, actor: CommandActor = .user, at now: Date = Date()) {
+        perform(.unforget(at: now), on: taskID, actor: actor, undoLabel: "Unforget", at: now)
     }
 
-    func finishWork(taskID: String, at now: Date = Date()) {
-        perform(.done(at: now), on: taskID, undoLabel: "Done", at: now, dropsPin: true)
+    func finishWork(taskID: String, actor: CommandActor = .user, at now: Date = Date()) {
+        perform(
+            .done(at: now),
+            on: taskID,
+            actor: actor,
+            undoLabel: "Done",
+            at: now,
+            dropsPin: true
+        )
     }
 
-    func reopenTask(taskID: String, at now: Date = Date()) {
-        perform(.reopen(at: now), on: taskID, undoLabel: "Reopen", at: now)
+    func reopenTask(taskID: String, actor: CommandActor = .user, at now: Date = Date()) {
+        perform(.reopen(at: now), on: taskID, actor: actor, undoLabel: "Reopen", at: now)
     }
 
     /// Wakes every deferred task whose wake-up time has passed.
@@ -485,16 +807,22 @@ final class GADHDAppModel {
     private func perform(
         _ event: AutodoEvent,
         on taskID: String,
+        actor: CommandActor = .user,
         undoLabel: String,
         at now: Date,
         dropsPin: Bool = false
     ) {
+        let action = lifecycleAction(for: event)
+        if let action, !lifecycleAction(action, isAllowedOn: taskID) {
+            return
+        }
         guard let target = tasks.first(where: { $0.id == taskID }),
-              case .success(let output) = AutodoStateMachine.transition(target, on: event),
+              case .success(let output) = AutodoStateMachine.transition(target, on: event, actor: actor),
               output.changes(target)
         else {
             return
         }
+        actionError = nil
         recordUndo("\(undoLabel): \(target.shortTitle)", transitions: [output], at: now) {
             let wasPinned = dropsPin && manifest.pinnedItemIDs.contains(taskID)
             if wasPinned {
@@ -507,6 +835,203 @@ final class GADHDAppModel {
             }
         }
         syncActingTicker()
+    }
+
+    func merge(
+        taskID lowerTaskID: String,
+        into leadTaskID: String,
+        actor: CommandActor = .user,
+        at now: Date = Date()
+    ) {
+        guard var lower = tasks.first(where: { $0.id == lowerTaskID }),
+              tasks.contains(where: { $0.id == leadTaskID })
+        else {
+            actionError = "The item is no longer in the queue."
+            return
+        }
+        do {
+            try MergeForest.validateMerge(of: lower)
+            let forest = try MergeForest(tasks: tasks).merge(lower: lowerTaskID, lead: leadTaskID)
+            let lowerLabel = itemReference(lower)
+            let leadLabel = itemReference(tasks.first { $0.id == leadTaskID }!)
+            lower.mergedInto = forest.mergedInto[lowerTaskID]
+            let output = mergeOutput(
+                task: lower,
+                eventType: AgentEventType.merge.rawValue,
+                summary: "Merged item into lead",
+                actor: actor,
+                at: now
+            )
+            actionError = nil
+            recordUndo("Merge: \(lower.shortTitle)", transitions: [output], at: now) {
+                applyLocalTransitions([output])
+            }
+            setMergeUndoNotice("Merged \(lowerLabel) into \(leadLabel).")
+            selectedItemID = forest.root(of: leadTaskID)
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    func release(
+        taskID lowerTaskID: String,
+        actor: CommandActor = .user,
+        at now: Date = Date()
+    ) {
+        guard var lower = tasks.first(where: { $0.id == lowerTaskID }) else {
+            actionError = "The item is no longer in the queue."
+            return
+        }
+        do {
+            let previousLeadID = lower.mergedInto
+            let previousLeadLabel = previousLeadID
+                .flatMap { leadID in tasks.first { task in task.id == leadID } }
+                .map(itemReference) ?? "the lead"
+            let lowerLabel = itemReference(lower)
+            let forest = try MergeForest(tasks: tasks).release(lower: lowerTaskID)
+            lower.mergedInto = forest.mergedInto[lowerTaskID]
+            let output = mergeOutput(
+                task: lower,
+                eventType: AgentEventType.release.rawValue,
+                summary: "Released item from lead",
+                actor: actor,
+                at: now
+            )
+            actionError = nil
+            recordUndo("Release: \(lower.shortTitle)", transitions: [output], at: now) {
+                applyLocalTransitions([output])
+            }
+            setMergeUndoNotice("Released \(lowerLabel) from \(previousLeadLabel).")
+            selectedItemID = lowerTaskID
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    func promote(
+        memberTaskID: String,
+        leadTaskID: String,
+        actor: CommandActor = .user,
+        at now: Date = Date()
+    ) {
+        guard var member = tasks.first(where: { $0.id == memberTaskID }),
+              var lead = tasks.first(where: { $0.id == leadTaskID })
+        else {
+            actionError = "The item is no longer in the queue."
+            return
+        }
+        do {
+            try MergeForest.validateMerge(of: lead)
+            let forest = try MergeForest(tasks: tasks).promote(
+                member: memberTaskID,
+                lead: leadTaskID
+            )
+            member.mergedInto = forest.mergedInto[memberTaskID]
+            lead.mergedInto = forest.mergedInto[leadTaskID]
+            let memberOutput = mergeOutput(
+                task: member,
+                eventType: AgentEventType.promote.rawValue,
+                summary: "Made item the lead",
+                actor: actor,
+                at: now
+            )
+            let leadOutput = AutodoTransitionOutput(
+                task: lead,
+                sealedLines: [],
+                createdLines: [],
+                supersededEdges: [],
+                graphEvents: []
+            )
+            actionError = nil
+            recordUndo(
+                "Make lead: \(member.shortTitle)",
+                transitions: [memberOutput, leadOutput],
+                at: now
+            ) {
+                applyLocalTransitions([memberOutput, leadOutput])
+            }
+            setMergeUndoNotice("Made \(itemReference(member)) the lead.")
+            selectedItemID = memberTaskID
+        } catch {
+            actionError = error.localizedDescription
+        }
+    }
+
+    func makeLead(
+        memberTaskID: String,
+        leadTaskID: String,
+        actor: CommandActor = .user,
+        at now: Date = Date()
+    ) {
+        promote(
+            memberTaskID: memberTaskID,
+            leadTaskID: leadTaskID,
+            actor: actor,
+            at: now
+        )
+    }
+
+    private func mergeOutput(
+        task: WorkTask,
+        eventType: String,
+        summary: String,
+        actor: CommandActor,
+        at now: Date
+    ) -> AutodoTransitionOutput {
+        AutodoTransitionOutput(
+            task: task,
+            sealedLines: [],
+            createdLines: [],
+            supersededEdges: [],
+            graphEvents: [
+                AutodoGraphEventRecord(
+                    taskID: task.id,
+                    provider: actor.agentID == nil ? task.source : .local,
+                    externalEventID: nil,
+                    eventType: eventType,
+                    actorLogin: nil,
+                    actorKind: actor.agentID == nil ? .viewer : .system,
+                    deepLinkURL: nil,
+                    summary: summary,
+                    occurredAt: now,
+                    agentID: actor.agentID
+                )
+            ]
+        )
+    }
+
+    private func lifecycleAction(
+        for event: AutodoEvent
+    ) -> MergeLifecycleAction? {
+        switch event {
+        case .act:
+            return .act
+        case .unAct:
+            return .unAct
+        case .deferWork:
+            return .defer
+        case .forget:
+            return .forget
+        case .done:
+            return .done
+        case .unforget, .reopen, .acknowledgeAttention, .remoteHumanActivity,
+             .remoteSelfActivity, .remoteStatusChange, .remoteClosed,
+             .remoteOutOfScope, .deferTimerExpired:
+            return nil
+        }
+    }
+
+    private func lifecycleAction(
+        _ action: MergeLifecycleAction,
+        isAllowedOn taskID: String
+    ) -> Bool {
+        do {
+            try MergeForest(tasks: tasks).validate(action, on: taskID)
+            return true
+        } catch {
+            actionError = error.localizedDescription
+            return false
+        }
     }
 
     private func restartDeferSweep() {
@@ -670,6 +1195,9 @@ final class GADHDAppModel {
             if let summary = try? await graphStore.todayWorkSummary(now: Date()) {
                 todaySummary = summary
             }
+            if let counts = try? await graphStore.itemCounts() {
+                itemCounts = counts
+            }
             return LocalAPIIngestResult(ingestedCount: outputs.count, taskIDs: affectedIDs)
         }
     }
@@ -762,14 +1290,27 @@ final class GADHDAppModel {
     }
 
     func togglePin(_ itemID: String) {
+        setPinned(!isPinned(itemID), itemID: itemID)
+    }
+
+    func pin(itemID: String) {
+        setPinned(true, itemID: itemID)
+    }
+
+    func unpin(itemID: String) {
+        setPinned(false, itemID: itemID)
+    }
+
+    private func setPinned(_ pinned: Bool, itemID: String) {
+        guard isPinned(itemID) != pinned else { return }
         let title = tasks.first { $0.id == itemID }?.shortTitle ?? itemID
-        recordUndo("\(isPinned(itemID) ? "Unpin" : "Pin"): \(title)") {
-            if let index = manifest.pinnedItemIDs.firstIndex(of: itemID) {
+        recordUndo("\(pinned ? "Pin" : "Unpin"): \(title)", taskIDs: [itemID]) {
+            if !pinned, let index = manifest.pinnedItemIDs.firstIndex(of: itemID) {
                 manifest.pinnedItemIDs.remove(at: index)
                 if !canEnterFocusOnly {
                     focusOnlyMode = false
                 }
-            } else {
+            } else if pinned {
                 if manifest.pinnedItemIDs.count >= AppManifest.maxPinnedItems {
                     manifest.pinnedItemIDs.removeFirst()
                 }
@@ -870,17 +1411,25 @@ final class GADHDAppModel {
     var nextRedoSummary: String? { undoHistory.nextRedoSummary }
 
     func undo() {
+        let undoesMergeNotice = mergeUndoNotice.map {
+            $0.cursorBefore + 1 == undoHistory.cursor
+        } ?? false
         guard let patch = undoHistory.stepBackward() else { return }
         applyUndoPatch(patch)
+        if undoesMergeNotice {
+            mergeUndoNotice = nil
+        }
     }
 
     func redo() {
         guard let patch = undoHistory.stepForward() else { return }
         applyUndoPatch(patch)
+        mergeUndoNotice = nil
     }
 
     func jumpToHistoryCursor(_ targetCursor: Int) {
         guard let patch = undoHistory.jump(toCursor: targetCursor) else { return }
+        mergeUndoNotice = nil
         applyUndoPatch(patch)
     }
 
@@ -900,6 +1449,7 @@ final class GADHDAppModel {
         at now: Date = Date(),
         command: () -> Void
     ) {
+        mergeUndoNotice = nil
         let changedTaskIDs = taskIDs.union(transitions.map(\.task.id))
         let tasksBefore = taskImages(changedTaskIDs)
         let pinnedIDsBefore = manifest.pinnedItemIDs
@@ -934,6 +1484,258 @@ final class GADHDAppModel {
                 ownsAttentionChange: ownsAttentionChange
             ),
             at: now
+        )
+    }
+
+    private func setMergeUndoNotice(_ message: String) {
+        mergeUndoNotice = MergeUndoNotice(
+            message: message,
+            cursorBefore: max(0, undoHistory.cursor - 1)
+        )
+    }
+
+    private func itemReference(_ task: WorkTask) -> String {
+        task.number.map { "#\(String($0))" }
+            ?? GitHubTextFormatting.plainTitle(task.title)
+    }
+
+    private func seedPendingAgentActionForUITests() {
+        guard CommandLine.arguments.contains("--ui-test-pending-agent-action"),
+              pendingAgentActions.isEmpty,
+              let grant = manifest.agents.first(where: { !$0.isRevoked }),
+              let source = tasks.first(where: { $0.lifecycle != .acting && $0.number == 75 }),
+              let lead = tasks.first(where: { $0.number == 71 })
+        else {
+            return
+        }
+        let operation = AgentOperation.merge(
+            itemId: source.id,
+            leadId: lead.id,
+            key: "ui-test-pending-merge"
+        )
+        let pending = agentPendingAction(
+            agentID: grant.id,
+            operation: operation,
+            at: agentClock()
+        ) ?? PendingAgentAction(
+                    id: "ui-test-pending-merge",
+                    agentID: grant.id,
+                    agentName: grant.name,
+                    operation: operation,
+                    summary: "\(grant.name) wants to merge #77 into #71.",
+                    createdAt: agentClock()
+                )
+        _ = queueAgentPendingAction(pending)
+    }
+
+    private func seedB2UITestData() async throws {
+        if CommandLine.arguments.contains("--ui-test-appearance-dark") {
+            manifest.preferences.appearance = .dark
+        } else if CommandLine.arguments.contains("--ui-test-appearance-light") {
+            manifest.preferences.appearance = .light
+        }
+        persistManifest()
+
+        let now = Date()
+        let minted = try agentRegistry.mint(
+            name: "Claude",
+            scopes: [.read, .meta, .work, .lifecycle, .merge],
+            confirmScopes: [.merge],
+            now: now.addingTimeInterval(-3_600)
+        )
+        manifest.agents = [minted.grant]
+        persistManifest()
+
+        var lead = AutodoStateMachine.seedRemoteTask(
+            from: uiTestRemoteItem(
+                id: "github:issue-71",
+                source: .github,
+                kind: .issue,
+                number: 71,
+                title: "Record agent work on one item",
+                repository: "acme/gadhd",
+                organization: "acme",
+                updatedAt: now.addingTimeInterval(-120),
+                createdAt: now.addingTimeInterval(-86_400)
+            ),
+            isInitialBaseline: true,
+            at: now
+        ).task
+        lead.rankTimestamp = now.addingTimeInterval(60)
+
+        var idea = AutodoStateMachine.createLocalIdea(
+            title: "Idea: record agent work",
+            at: now.addingTimeInterval(-172_800)
+        ).task
+        idea.mergedInto = lead.id
+
+        var adoMember = AutodoStateMachine.seedRemoteTask(
+            from: uiTestRemoteItem(
+                id: "ado:pull-request-42",
+                source: .azureDevOps,
+                kind: .pullRequest,
+                number: 42,
+                title: "Add agent activity records",
+                repository: "acme/Platform",
+                organization: "acme",
+                project: "Platform",
+                updatedAt: now.addingTimeInterval(-43_200),
+                createdAt: now.addingTimeInterval(-43_200)
+            ),
+            isInitialBaseline: true,
+            at: now
+        ).task
+        adoMember.mergedInto = lead.id
+
+        var candidate = AutodoStateMachine.seedRemoteTask(
+            from: uiTestRemoteItem(
+                id: "github:pull-request-75",
+                source: .github,
+                kind: .pullRequest,
+                number: 75,
+                title: "Record Agent Work on One Item",
+                repository: "acme/gadhd",
+                organization: "acme",
+                updatedAt: now.addingTimeInterval(-600),
+                createdAt: now.addingTimeInterval(-7_200)
+            ),
+            isInitialBaseline: true,
+            at: now
+        ).task
+        candidate.rankTimestamp = now.addingTimeInterval(-300)
+        candidate.latestActivity = RemoteActivity(
+            externalEventID: "ui-test-candidate-activity",
+            kind: .comment,
+            actorLogin: "reviewer",
+            actorKind: .human,
+            occurredAt: now.addingTimeInterval(-300),
+            deepLinkURL: URL(string: "https://github.com/acme/gadhd/pull/75#issuecomment-1")!,
+            preview: "This continues acme/gadhd#71."
+        )
+
+        let seededOutputs = [
+            uiTestOutput(
+                task: lead,
+                counts: [("touch_act", 2), ("touch_defer", 1)]
+            ),
+            uiTestOutput(
+                task: idea,
+                counts: [("touch_act", 1), ("touch_defer", 1)]
+            ),
+            uiTestOutput(task: adoMember, counts: []),
+            uiTestOutput(task: candidate, counts: [])
+        ]
+        try await graphStore.saveTransitions(seededOutputs)
+
+        for (index, taskID) in [lead.id, lead.id, adoMember.id, adoMember.id, adoMember.id].enumerated() {
+            _ = try await graphStore.appendAgentEvent(
+                taskID: taskID,
+                eventType: .work,
+                agentID: minted.grant.id,
+                idempotencyKey: "ui-seed-agent-\(index)",
+                metadata: ItemMetadataBundle(
+                    sessionId: "session-\(index + 1)",
+                    summary: index < 2
+                        ? "Claude updated the item plan."
+                        : "Claude checked the implementation."
+                ),
+                summary: index < 2
+                    ? "Claude updated the item plan."
+                    : "Claude checked the implementation.",
+                at: now.addingTimeInterval(TimeInterval(-index * 240))
+            )
+        }
+
+        agentAuditLog = [
+            AgentAuditEntry(
+                time: now.addingTimeInterval(-180),
+                agentID: minted.grant.id,
+                tool: "gadhd_record_work",
+                itemID: adoMember.id,
+                outcome: "done"
+            ),
+            AgentAuditEntry(
+                time: now.addingTimeInterval(-60),
+                agentID: minted.grant.id,
+                tool: "gadhd_merge",
+                itemID: candidate.id,
+                outcome: "pending"
+            )
+        ]
+    }
+
+    private func uiTestOutput(
+        task: WorkTask,
+        counts: [(String, Int)]
+    ) -> AutodoTransitionOutput {
+        let events = counts.flatMap { eventType, count in
+            (0..<count).map { index in
+                AutodoGraphEventRecord(
+                    taskID: task.id,
+                    provider: task.source,
+                    externalEventID: nil,
+                    eventType: eventType,
+                    actorLogin: nil,
+                    actorKind: .viewer,
+                    deepLinkURL: nil,
+                    summary: "\(eventType.replacingOccurrences(of: "touch_", with: "")) \(index + 1)",
+                    occurredAt: task.createdAt.addingTimeInterval(TimeInterval(index + 1))
+                )
+            }
+        }
+        return AutodoTransitionOutput(
+            task: task,
+            sealedLines: [],
+            createdLines: [],
+            supersededEdges: [],
+            graphEvents: events
+        )
+    }
+
+    private func uiTestRemoteItem(
+        id: String,
+        source: WorkSource,
+        kind: WorkItemKind,
+        number: Int,
+        title: String,
+        repository: String,
+        organization: String,
+        project: String? = nil,
+        updatedAt: Date,
+        createdAt: Date
+    ) -> RemoteWorkItem {
+        let url: URL
+        if source == .azureDevOps {
+            url = URL(
+                string: "https://dev.azure.com/\(organization)/\(project ?? "Project")/_git/\(repository.split(separator: "/").last ?? "repo")/pullrequest/\(number)"
+            )!
+        } else {
+            let path = kind == .pullRequest ? "pull" : "issues"
+            url = URL(string: "https://github.com/\(repository)/\(path)/\(number)")!
+        }
+        return RemoteWorkItem(
+            canonicalID: id,
+            source: source,
+            kind: kind,
+            remoteState: .open,
+            number: number,
+            title: title,
+            url: url,
+            repository: repository,
+            organization: organization,
+            project: project,
+            repositoryOwnerKind: .organization,
+            roles: [.assigned],
+            reviewStatus: nil,
+            labels: [],
+            people: [],
+            issueType: kind == .issue ? "Task" : nil,
+            parent: nil,
+            remoteUpdatedAt: updatedAt,
+            createdAt: createdAt,
+            headerFingerprint: nil,
+            activities: [],
+            wasHydrated: true
         )
     }
 
@@ -1002,8 +1804,10 @@ final class GADHDAppModel {
                 bindingSnapshots: bindingSnapshots
             )
             let summary = try await graphStore.todayWorkSummary(now: Date())
+            let counts = try await graphStore.itemCounts()
             await MainActor.run {
                 self?.todaySummary = summary
+                self?.itemCounts = counts
             }
         }
     }
@@ -1790,6 +2594,9 @@ final class GADHDAppModel {
             if let summary = try? await graphStore.todayWorkSummary(now: now), expectedGeneration() {
                 todaySummary = summary
             }
+            if let counts = try? await graphStore.itemCounts(), expectedGeneration() {
+                itemCounts = counts
+            }
             return refreshGeneration == startedRefreshGeneration
         }
     }
@@ -1981,6 +2788,11 @@ final class GADHDAppModel {
             workspaceBindings = []
             undoHistory.clear()
             todaySummary = .empty
+            itemCounts = [:]
+            pendingAgentActions = []
+            agentAuditLog = []
+            mergeUndoNotice = nil
+            lastPersistedAgentUseByID = [:]
             selectedItemID = nil
             searchQuery = ""
             focusOnlyMode = false
@@ -2022,7 +2834,7 @@ final class GADHDAppModel {
     // MARK: - Private Serialized Persistence & Helpers
 
     private func reconcilePresentation(cause: PresentationUpdateCause) {
-        presentation.reconcile(incoming: visibleTasks, cause: cause)
+        presentation.reconcile(incoming: visibleTasks, allItems: tasks, cause: cause)
     }
 
     private func applyLocalTransitions(_ outputs: [AutodoTransitionOutput]) {
@@ -2032,8 +2844,10 @@ final class GADHDAppModel {
         enqueueGraphWrite { [weak self, graphStore] in
             try await graphStore.saveTransitions(outputs)
             let summary = try await graphStore.todayWorkSummary(now: Date())
+            let counts = try await graphStore.itemCounts()
             await MainActor.run {
                 self?.todaySummary = summary
+                self?.itemCounts = counts
             }
         }
     }
@@ -2198,7 +3012,9 @@ final class GADHDAppModel {
     }
 
     /// Awaits a serialized graph write operation and returns whether it succeeded.
-    private func performSerializedGraphWrite(_ operation: @escaping @Sendable () async throws -> Void) async -> Bool {
+    private func performSerializedGraphWrite(
+        _ operation: @escaping @Sendable () async throws -> Void
+    ) async -> Bool {
         do {
             try await performThrowingSerializedGraphWrite(operation)
             return true
@@ -2208,20 +3024,25 @@ final class GADHDAppModel {
     }
 
     /// Awaits a serialized graph write operation and throws its error. A failed write also shows in `graphStoreError`.
-    private func performThrowingSerializedGraphWrite(_ operation: @escaping @Sendable () async throws -> Void) async throws {
+    private func performThrowingSerializedGraphWrite<Value: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> Value
+    ) async throws -> Value {
         try await appendGraphWrite(operation).value
     }
 
     /// Puts the operation at the end of `writeChain` before it returns, so the order of the calls is the order of the writes.
-    private func appendGraphWrite(_ operation: @escaping @Sendable () async throws -> Void) -> Task<Void, any Error> {
+    private func appendGraphWrite<Value: Sendable>(
+        _ operation: @escaping @Sendable () async throws -> Value
+    ) -> Task<Value, any Error> {
         let previous = writeChain
-        let operationTask = Task<Void, any Error> { [weak self] in
+        let operationTask = Task<Value, any Error> { [weak self] in
             await previous?.value
             do {
-                try await operation()
+                let value = try await operation()
                 if self?.graphStoreError?.hasPrefix("Local database could not open") != true {
                     self?.graphStoreError = nil
                 }
+                return value
             } catch {
                 self?.graphStoreError = error.localizedDescription
                 throw error
@@ -2279,18 +3100,659 @@ final class GADHDAppModel {
     }
 }
 
+extension GADHDAppModel: AgentCommandPort {
+    var agentTasks: [WorkTask] { tasks }
+    var agentCounts: [String: ItemCounts] { itemCounts }
+
+    func agentMetadata(
+        forTaskIDs taskIDs: [String]
+    ) async throws -> [String: ItemMetadataBundle] {
+        try await graphStore.itemMetadata(forTaskIDs: taskIDs)
+    }
+
+    func agentLines(forTaskID taskID: String) async throws -> [AutodoLine] {
+        try await graphStore.sessionHistory(forTaskID: taskID)
+    }
+
+    func agentRecentEvents(
+        forTaskID taskID: String,
+        limit: Int
+    ) async throws -> [AgentRecentEvent] {
+        try await graphStore.recentAgentEvents(taskID: taskID, limit: limit)
+    }
+
+    func agentEventExists(
+        agentID: String,
+        key: String
+    ) async throws -> Bool {
+        try await graphStore.agentEventExists(
+            agentID: agentID,
+            idempotencyKey: key
+        )
+    }
+
+    func agentPendingAction(
+        agentID: String,
+        operation: AgentOperation,
+        at now: Date
+    ) -> PendingAgentAction? {
+        purgeExpiredPendingAgentActions(at: now)
+        return pendingAgentActions.first {
+            $0.agentID == agentID && $0.operation == operation
+        }
+    }
+
+    func queueAgentPendingAction(
+        _ action: PendingAgentAction
+    ) -> PendingAgentAction {
+        purgeExpiredPendingAgentActions(at: agentClock())
+        pendingAgentActions.append(action)
+        if pendingAgentActions.count > 20 {
+            pendingAgentActions.removeFirst(pendingAgentActions.count - 20)
+        }
+        return action
+    }
+
+    func executeAgentOperation(
+        _ operation: AgentOperation,
+        agentID: String,
+        at now: Date
+    ) async throws -> GraphEventAppendResult {
+        try await runSerializedMutation { () async throws -> GraphEventAppendResult in
+            await writeChain?.value
+            guard let currentGrant = manifest.agents.first(where: { $0.id == agentID }) else {
+                throw AgentOperationError.grantRevoked
+            }
+            guard !currentGrant.isRevoked else {
+                throw AgentOperationError.grantRevoked
+            }
+            guard currentGrant.scopes.contains(operation.scope) else {
+                throw AgentOperationError.scopeDenied(operation.scope)
+            }
+            guard let key = operation.idempotencyKey else {
+                throw AgentOperationError.invalidArgument(
+                    "This operation needs an idempotency key."
+                )
+            }
+            if try await graphStore.agentEventExists(
+                agentID: agentID,
+                idempotencyKey: key
+            ) {
+                return .duplicate
+            }
+
+            let result: GraphEventAppendResult
+            switch operation {
+            case .recordWork(let itemId, _, let bundle):
+                result = try await performThrowingSerializedGraphWrite { [graphStore] in
+                    try await graphStore.appendAgentEvent(
+                        taskID: itemId,
+                        eventType: .work,
+                        agentID: agentID,
+                        idempotencyKey: key,
+                        metadata: bundle,
+                        summary: bundle.summary ?? "Agent recorded work.",
+                        at: now
+                    )
+                }
+            case .attachMetadata(let itemId, _, let bundle):
+                result = try await performThrowingSerializedGraphWrite { [graphStore] in
+                    try await graphStore.appendAgentEvent(
+                        taskID: itemId,
+                        eventType: .attach,
+                        agentID: agentID,
+                        idempotencyKey: key,
+                        metadata: bundle,
+                        summary: bundle.summary ?? "Agent attached metadata.",
+                        at: now
+                    )
+                }
+            case .act, .unAct, .defer, .forget, .unforget, .done, .reopen:
+                let outputs = try agentLifecycleOutputs(
+                    for: operation,
+                    agentID: agentID,
+                    at: now
+                )
+                result = try await performThrowingSerializedGraphWrite { [graphStore] in
+                    try await graphStore.saveAgentTransitions(
+                        outputs,
+                        agentID: agentID,
+                        idempotencyKey: key,
+                        metadata: nil
+                    )
+                }
+                if result == .appended {
+                    let summary = operation.toolName
+                        .replacingOccurrences(of: "gadhd_", with: "")
+                        .replacingOccurrences(of: "_", with: " ")
+                    recordUndo(
+                        "Agent \(summary): \(agentTitle(for: operation))",
+                        transitions: outputs,
+                        ownsAttentionChange: operation.scope == .lifecycle
+                            && operation.toolName == "gadhd_act",
+                        at: now
+                    ) {
+                        applyAgentLifecycleState(
+                            for: operation,
+                            outputs: outputs
+                        )
+                    }
+                    selectedItemID = operation.itemID
+                    syncActingTicker()
+                }
+            case .merge, .release, .makeLead:
+                let undoNotice = agentMergeUndoNotice(for: operation)
+                let outputs = try agentMergeOutputs(
+                    for: operation,
+                    agentID: agentID,
+                    at: now
+                )
+                result = try await performThrowingSerializedGraphWrite { [graphStore] in
+                    try await graphStore.saveAgentTransitions(
+                        outputs,
+                        agentID: agentID,
+                        idempotencyKey: key,
+                        metadata: nil
+                    )
+                }
+                if result == .appended {
+                    let action = operation.toolName
+                        .dropFirst("gadhd_".count)
+                    recordUndo(
+                        "Agent \(action): \(agentTitle(for: operation))",
+                        transitions: outputs,
+                        at: now
+                    ) {
+                        mergeTransitions(outputs)
+                    }
+                    if let undoNotice {
+                        setMergeUndoNotice(undoNotice)
+                    }
+                    selectedItemID = operation.itemID
+                    syncActingTicker()
+                }
+            case .pin(let itemId, _), .unpin(let itemId, _):
+                let eventType: AgentEventType = operation.toolName == "gadhd_pin"
+                    ? .pin
+                    : .unpin
+                result = try await performThrowingSerializedGraphWrite { [graphStore] in
+                    try await graphStore.appendAgentEvent(
+                        taskID: itemId,
+                        eventType: eventType,
+                        agentID: agentID,
+                        idempotencyKey: key,
+                        metadata: nil,
+                        summary: eventType == .pin
+                            ? "Agent pinned item."
+                            : "Agent unpinned item.",
+                        at: now
+                    )
+                }
+                if result == .appended {
+                    if eventType == .pin {
+                        pin(itemID: itemId)
+                    } else {
+                        unpin(itemID: itemId)
+                    }
+                }
+            case .undo, .redo:
+                let isUndo = operation.toolName == "gadhd_undo"
+                guard let taskID = agentHistoryItemID(forUndo: isUndo) else {
+                    throw AgentOperationError.unavailable(
+                        isUndo
+                            ? "There is no app action to undo for an item."
+                            : "There is no app action to redo for an item."
+                    )
+                }
+                result = try await performThrowingSerializedGraphWrite { [graphStore] in
+                    try await graphStore.appendAgentEvent(
+                        taskID: taskID,
+                        eventType: isUndo ? .undo : .redo,
+                        agentID: agentID,
+                        idempotencyKey: key,
+                        metadata: nil,
+                        summary: isUndo
+                            ? "Agent undid an action."
+                            : "Agent redid an action.",
+                        at: now
+                    )
+                }
+                if result == .appended {
+                    if isUndo {
+                        undo()
+                    } else {
+                        redo()
+                    }
+                    await flushPendingWrites()
+                }
+            case .listItems, .getItem, .readCounts:
+                throw AgentOperationError.invalidArgument(
+                    "A read operation cannot be executed as a write."
+                )
+            }
+
+            if result == .appended {
+                itemCounts = try await graphStore.itemCounts()
+                todaySummary = try await graphStore.todayWorkSummary(now: now)
+            }
+            return result
+        }
+    }
+
+    private func agentLifecycleOutputs(
+        for operation: AgentOperation,
+        agentID: String,
+        at now: Date
+    ) throws -> [AutodoTransitionOutput] {
+        guard let itemID = operation.itemID,
+              let task = tasks.first(where: { $0.id == itemID })
+        else {
+            throw AgentOperationError.itemNotFound(operation.itemID ?? "")
+        }
+        let actor = CommandActor.agent(id: agentID)
+
+        if case .act = operation {
+            do {
+                let outputs = try AutodoStateMachine.act(
+                    on: itemID,
+                    allTasks: tasks,
+                    at: now,
+                    actor: actor
+                ).get()
+                guard outputs.last?.graphEvents.isEmpty == false else {
+                    throw AgentOperationError.unavailable(
+                        "The item cannot start acting in its current state."
+                    )
+                }
+                return outputs.enumerated().map { index, output in
+                    guard index < outputs.count - 1 else { return output }
+                    return AutodoTransitionOutput(
+                        task: output.task,
+                        sealedLines: output.sealedLines,
+                        createdLines: output.createdLines,
+                        supersededEdges: output.supersededEdges,
+                        graphEvents: []
+                    )
+                }
+            } catch {
+                throw AgentOperationError.unavailable(
+                    "The item cannot start acting in its current state."
+                )
+            }
+        }
+
+        let event: AutodoEvent
+        switch operation {
+        case .unAct:
+            event = .unAct(at: now)
+        case .defer:
+            let delay = deferDelayProvider.nextDelaySeconds(
+                minHours: manifest.preferences.deferMinHours,
+                maxHours: manifest.preferences.deferMaxHours
+            )
+            event = .deferWork(until: now.addingTimeInterval(delay), at: now)
+        case .forget:
+            event = .forget(at: now)
+        case .unforget:
+            event = .unforget(at: now)
+        case .done:
+            event = .done(at: now)
+        case .reopen:
+            event = .reopen(at: now)
+        default:
+            throw AgentOperationError.invalidArgument(
+                "This operation is not a lifecycle action."
+            )
+        }
+        switch AutodoStateMachine.transition(task, on: event, actor: actor) {
+        case .success(let output):
+            guard output.changes(task), !output.graphEvents.isEmpty else {
+                throw AgentOperationError.unavailable(
+                    "The item cannot complete this action in its current state."
+                )
+            }
+            return [output]
+        case .failure:
+            throw AgentOperationError.unavailable(
+                "The item cannot complete this action in its current state."
+            )
+        }
+    }
+
+    private func agentMergeOutputs(
+        for operation: AgentOperation,
+        agentID: String,
+        at now: Date
+    ) throws -> [AutodoTransitionOutput] {
+        let actor = CommandActor.agent(id: agentID)
+        switch operation {
+        case .merge(let itemId, let leadId, _):
+            guard var lower = tasks.first(where: { $0.id == itemId }) else {
+                throw AgentOperationError.itemNotFound(itemId)
+            }
+            let forest: MergeForest
+            do {
+                forest = try MergeForest(tasks: tasks).merge(
+                    lower: itemId,
+                    lead: leadId
+                )
+            } catch let error as MergeError {
+                throw AgentOperationError.mergeRejected(error)
+            }
+            lower.mergedInto = forest.mergedInto[itemId]
+            return [
+                mergeOutput(
+                    task: lower,
+                    eventType: AgentEventType.merge.rawValue,
+                    summary: "Merged item into lead.",
+                    actor: actor,
+                    at: now
+                )
+            ]
+        case .release(let itemId, _):
+            guard var lower = tasks.first(where: { $0.id == itemId }) else {
+                throw AgentOperationError.itemNotFound(itemId)
+            }
+            let forest: MergeForest
+            do {
+                forest = try MergeForest(tasks: tasks).release(lower: itemId)
+            } catch let error as MergeError {
+                throw AgentOperationError.mergeRejected(error)
+            }
+            lower.mergedInto = forest.mergedInto[itemId]
+            return [
+                mergeOutput(
+                    task: lower,
+                    eventType: AgentEventType.release.rawValue,
+                    summary: "Released item from lead.",
+                    actor: actor,
+                    at: now
+                )
+            ]
+        case .makeLead(let itemId, _):
+            guard var member = tasks.first(where: { $0.id == itemId }),
+                  let leadID = member.mergedInto,
+                  var lead = tasks.first(where: { $0.id == leadID })
+            else {
+                throw AgentOperationError.mergeRejected(.notAMember)
+            }
+            let forest: MergeForest
+            do {
+                forest = try MergeForest(tasks: tasks).promote(
+                    member: itemId,
+                    lead: leadID
+                )
+            } catch let error as MergeError {
+                throw AgentOperationError.mergeRejected(error)
+            }
+            member.mergedInto = forest.mergedInto[itemId]
+            lead.mergedInto = forest.mergedInto[leadID]
+            return [
+                mergeOutput(
+                    task: member,
+                    eventType: AgentEventType.promote.rawValue,
+                    summary: "Made item the lead.",
+                    actor: actor,
+                    at: now
+                ),
+                AutodoTransitionOutput(
+                    task: lead,
+                    sealedLines: [],
+                    createdLines: [],
+                    supersededEdges: [],
+                    graphEvents: []
+                )
+            ]
+        default:
+            throw AgentOperationError.invalidArgument(
+                "This operation is not a merge action."
+            )
+        }
+    }
+
+    private func applyAgentLifecycleState(
+        for operation: AgentOperation,
+        outputs: [AutodoTransitionOutput]
+    ) {
+        mergeTransitions(outputs)
+        if ["forget", "done"].contains(operation.toolName
+            .replacingOccurrences(of: "gadhd_", with: "")
+        ),
+           let itemID = operation.itemID {
+            manifest.pinnedItemIDs.removeAll { $0 == itemID }
+            persistManifest()
+        }
+        if !canEnterFocusOnly {
+            focusOnlyMode = false
+        }
+    }
+
+    private func agentTitle(for operation: AgentOperation) -> String {
+        operation.itemID.flatMap { itemID in
+            tasks.first { $0.id == itemID }?.shortTitle
+        } ?? "agent action"
+    }
+
+    private func agentMergeUndoNotice(for operation: AgentOperation) -> String? {
+        switch operation {
+        case .merge(let itemID, let leadID, _):
+            guard let item = tasks.first(where: { $0.id == itemID }),
+                  let lead = tasks.first(where: { $0.id == leadID })
+            else {
+                return nil
+            }
+            return "Merged \(itemReference(item)) into \(itemReference(lead))."
+        case .release(let itemID, _):
+            guard let item = tasks.first(where: { $0.id == itemID }),
+                  let lead = item.mergedInto.flatMap({ leadID in
+                      tasks.first { $0.id == leadID }
+                  })
+            else {
+                return nil
+            }
+            return "Released \(itemReference(item)) from \(itemReference(lead))."
+        case .makeLead(let itemID, _):
+            guard let item = tasks.first(where: { $0.id == itemID }) else {
+                return nil
+            }
+            return "Made \(itemReference(item)) the lead."
+        default:
+            return nil
+        }
+    }
+
+    private func agentHistoryItemID(forUndo isUndo: Bool) -> String? {
+        let entry: UndoHistoryEntry?
+        if isUndo {
+            entry = undoHistory.canUndo
+                ? undoHistory.entries[undoHistory.cursor - 1]
+                : nil
+        } else {
+            entry = undoHistory.canRedo
+                ? undoHistory.entries[undoHistory.cursor]
+                : nil
+        }
+        let taskIDs = isUndo
+            ? entry?.delta.tasksAfter.keys
+            : entry?.delta.tasksBefore.keys
+        return taskIDs?.sorted().first
+    }
+}
+
 /// Safe zero-crash in-memory fallback if both disk and `:memory:` SQLite ever fail to open.
 private actor InMemoryFallbackGraphStore: GraphStoring {
     private var tasksByID: [String: WorkTask] = [:]
     private var bindingsByKey: [String: WorkspaceBinding] = [:]
+    private var events: [AutodoGraphEventRecord] = []
     func loadTasks() async throws -> [WorkTask] { Array(tasksByID.values) }
-    func saveTransition(_ output: AutodoTransitionOutput) async throws { tasksByID[output.task.id] = output.task }
-    func saveTransitions(_ outputs: [AutodoTransitionOutput]) async throws { for o in outputs { tasksByID[o.task.id] = o.task } }
-    func knownExternalEventIDs(provider: WorkSource) async throws -> Set<String> { [] }
+    func saveTransition(_ output: AutodoTransitionOutput) async throws {
+        tasksByID[output.task.id] = output.task
+        events.append(contentsOf: output.graphEvents)
+    }
+    func saveTransitions(_ outputs: [AutodoTransitionOutput]) async throws {
+        for output in outputs {
+            tasksByID[output.task.id] = output.task
+            events.append(contentsOf: output.graphEvents)
+        }
+    }
+    func saveAgentTransition(
+        _ output: AutodoTransitionOutput,
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?
+    ) async throws -> GraphEventAppendResult {
+        try await saveAgentTransitions(
+            [output],
+            agentID: agentID,
+            idempotencyKey: idempotencyKey,
+            metadata: metadata
+        )
+    }
+    func saveAgentTransitions(
+        _ outputs: [AutodoTransitionOutput],
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?
+    ) async throws -> GraphEventAppendResult {
+        let externalEventID = "agent:\(agentID):\(idempotencyKey)"
+        if events.contains(where: { $0.provider == .local && $0.externalEventID == externalEventID }) {
+            return .duplicate
+        }
+        guard let eventOutput = outputs.last(where: { !$0.graphEvents.isEmpty }),
+              let event = eventOutput.graphEvents.last
+        else {
+            throw GraphStoreError.executionFailed("An agent operation must hold an event.")
+        }
+        let encoder = JSONEncoder()
+        let metaJSON = try metadata.map { data in
+            String(data: try encoder.encode(data), encoding: .utf8)
+        } ?? nil
+        for output in outputs {
+            tasksByID[output.task.id] = output.task
+            for outputEvent in output.graphEvents {
+                let isKeyedEvent = outputEvent == event
+                events.append(
+                    AutodoGraphEventRecord(
+                        taskID: outputEvent.taskID,
+                        provider: .local,
+                        externalEventID: isKeyedEvent ? externalEventID : nil,
+                        eventType: outputEvent.eventType,
+                        actorLogin: outputEvent.actorLogin,
+                        actorKind: outputEvent.actorKind,
+                        deepLinkURL: outputEvent.deepLinkURL,
+                        summary: outputEvent.summary,
+                        occurredAt: outputEvent.occurredAt,
+                        agentID: agentID,
+                        metaJSON: isKeyedEvent ? metaJSON : outputEvent.metaJSON
+                    )
+                )
+            }
+        }
+        return .appended
+    }
+    func agentEventExists(
+        agentID: String,
+        idempotencyKey: String
+    ) async throws -> Bool {
+        events.contains {
+            $0.provider == .local
+                && $0.externalEventID == "agent:\(agentID):\(idempotencyKey)"
+        }
+    }
+    func appendAgentEvent(
+        taskID: String,
+        eventType: AgentEventType,
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?,
+        summary: String,
+        at occurredAt: Date
+    ) async throws -> GraphEventAppendResult {
+        let externalEventID = "agent:\(agentID):\(idempotencyKey)"
+        if events.contains(where: { $0.provider == .local && $0.externalEventID == externalEventID }) {
+            return .duplicate
+        }
+        let encoder = JSONEncoder()
+        let metaJSON = try metadata.map { value in
+            String(data: try encoder.encode(value), encoding: .utf8)
+        } ?? nil
+        events.append(
+            AutodoGraphEventRecord(
+                taskID: taskID,
+                provider: .local,
+                externalEventID: externalEventID,
+                eventType: eventType.rawValue,
+                actorLogin: nil,
+                actorKind: .system,
+                deepLinkURL: nil,
+                summary: summary,
+                occurredAt: occurredAt,
+                agentID: agentID,
+                metaJSON: metaJSON
+            )
+        )
+        return .appended
+    }
+    func knownExternalEventIDs(provider: WorkSource) async throws -> Set<String> {
+        Set(events.filter { $0.provider == provider }.compactMap(\.externalEventID))
+    }
     func sessionHistory(forTaskID taskID: String) async throws -> [AutodoLine] { [] }
     func lines(forTaskIDs taskIDs: [String]) async throws -> [AutodoLine] { [] }
     func ancestorChain(forTaskID taskID: String) async throws -> [GraphNodeSummary] { [] }
     func todayWorkSummary(now: Date) async throws -> WorkTimeSummary { .empty }
+    func itemCounts() async throws -> [String: ItemCounts] {
+        var result = Dictionary(uniqueKeysWithValues: tasksByID.keys.map { ($0, ItemCounts.zero) })
+        for event in events {
+            let addition: ItemCounts
+            if event.agentID != nil {
+                addition = event.eventType == AgentEventType.attach.rawValue
+                    ? .zero
+                    : ItemCounts(agent: 1)
+            } else {
+                switch event.eventType {
+                case "touch_act": addition = ItemCounts(act: 1)
+                case "touch_un_act": addition = ItemCounts(unAct: 1)
+                case "touch_defer": addition = ItemCounts(defer: 1)
+                case "touch_forget": addition = ItemCounts(forget: 1)
+                case "touch_unforget": addition = ItemCounts(unforget: 1)
+                case "touch_done": addition = ItemCounts(done: 1)
+                case "touch_reopen": addition = ItemCounts(reopen: 1)
+                default: addition = .zero
+                }
+            }
+            result[event.taskID] = (result[event.taskID] ?? .zero).adding(addition)
+        }
+        return result
+    }
+    func itemMetadata(forTaskIDs taskIDs: [String]) async throws -> [String: ItemMetadataBundle] {
+        let decoder = JSONDecoder()
+        return Dictionary(uniqueKeysWithValues: taskIDs.map { taskID in
+            let bundles = events
+                .filter { $0.taskID == taskID }
+                .compactMap(\.metaJSON)
+                .compactMap { try? decoder.decode(ItemMetadataBundle.self, from: Data($0.utf8)) }
+            return (taskID, ItemMetadataBundle.project(bundles))
+        })
+    }
+    func recentAgentEvents(
+        taskID: String,
+        limit: Int
+    ) async throws -> [AgentRecentEvent] {
+        events
+            .filter { $0.taskID == taskID && $0.agentID != nil }
+            .sorted { $0.occurredAt > $1.occurredAt }
+            .prefix(max(0, limit))
+            .compactMap { event in
+                event.agentID.map {
+                    AgentRecentEvent(
+                        type: event.eventType,
+                        agentID: $0,
+                        summary: event.summary,
+                        at: event.occurredAt
+                    )
+                }
+            }
+    }
     // The fallback keeps no lines or events, so hiding a task is the same as deleting it.
     func softDeleteTask(id: String) async throws { tasksByID[id] = nil }
     func deleteTask(id: String) async throws { tasksByID[id] = nil }
@@ -2302,6 +3764,7 @@ private actor InMemoryFallbackGraphStore: GraphStoring {
     func clearAll() async throws {
         tasksByID.removeAll()
         bindingsByKey.removeAll()
+        events.removeAll()
     }
     func restoreState(
         taskSnapshots: [String: WorkTask?],
@@ -2348,7 +3811,7 @@ extension GADHDAppModel: LocalEventAPIHandling {
 }
 
 /// Hands API calls to the model without a strong reference. The model owns the server, so a strong one would be a cycle.
-private struct WeakAppModelHandler: LocalEventAPIHandling {
+private struct WeakAppModelHandler: LocalEventAPIHandling, MCPAgentPort {
     weak var model: GADHDAppModel?
 
     func apiSnapshot() async -> LocalAPISnapshot {
@@ -2359,6 +3822,23 @@ private struct WeakAppModelHandler: LocalEventAPIHandling {
     func apiIngest(_ signals: [SourceSignal]) async throws -> LocalAPIIngestResult {
         guard let model else { return LocalAPIIngestResult(ingestedCount: 0, taskIDs: []) }
         return try await model.apiIngest(signals)
+    }
+
+    func mcpGrant(for token: String) async -> AgentGrant? {
+        guard let model else { return nil }
+        return await model.mcpGrant(for: token)
+    }
+
+    func mcpPerformAgentOperation(
+        _ operation: AgentOperation,
+        token: String
+    ) async throws -> AgentOutcome {
+        guard let model else {
+            throw AgentOperationError.unavailable(
+                "The app command service is not available."
+            )
+        }
+        return try await model.performAgentOperation(operation, token: token)
     }
 }
 

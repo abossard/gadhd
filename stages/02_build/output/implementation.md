@@ -43,6 +43,22 @@ Stage 1 is present in the `GADHD` Xcode target.
 - Clean text formatting: non-localized issue numbers, inline code formatting for matched backticks, and stripped label shortcodes.
 - A compact content-sized GADHD Settings window with native grouped forms and the Command-Comma shortcut.
 
+## Agents and merge
+
+- `MergeForest` resolves each item to one lead. A task keeps `mergedInto`, and the store mirrors it as a `merged_into` edge.
+- Merge, release, and make lead are undo steps. A refresh never removes `mergedInto`.
+- Schema 5 adds `agent_id` and `meta_json` to `events`. Each agent event names one item and has the ID `agent:<agentID>:<idempotencyKey>`.
+- Counts come from events. User touches and AGENT counts stay separate. A lead adds the counts of its members.
+- `AgentOperations` runs every app operation for an agent with the same app commands as the UI. It checks the grant, scope, guards, idempotency, confirmation, and rate limit.
+- `POST /mcp` speaks the Model Context Protocol over the loopback API. It supports the 2025-11-25 handshake and the 2026-07-28 stateless style, tools, resources, and Skills over MCP.
+- `GET /mcp/server-card` is public. All other MCP requests need a bearer token that Settings creates.
+- Settings has an Agents tab: scopes, confirm in GADHD, a token that shows once, four connection snippets, and the bundled skill.
+- The queue shows `+N merged`, an inline drawer with Make lead and Release, a merge picker, `1 match?` suggestions, pending agent actions, and an undo strip.
+- Buttons show ACT and DEFER counts. A quiet `Agent` count opens the drawer.
+- `docs/mcp.md` describes the endpoint, scopes, and tools. `GADHD/Resources/Skill/gadhd/SKILL.md` guides agents.
+
+Known gaps: the native UI tests did not run for this change, and the MCP server has no Apps views.
+
 ## Remaining setup
 
 GitHub CLI must have an active account.

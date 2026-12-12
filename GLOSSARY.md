@@ -32,6 +32,38 @@ _Avoid_: Milestone, release
 The GitHub parent issue directly above an issue in the native tree of sub-issues.
 _Avoid_: Feature label, project field
 
+**Agent**:
+A program that works for the user and connects to GADHD with its own grant.
+_Avoid_: Bot, user
+
+**Agent Grant**:
+The scope groups that the user gives to one agent, with a token that the user can revoke.
+_Avoid_: Permission set, API key
+
+**AGENT Count**:
+The number of work records and operations that agents added to one item.
+_Avoid_: Work count, activity score
+
+**Lead**:
+The visible item that holds merged items.
+_Avoid_: Parent, master
+
+**Member**:
+An item that the user merged into a lead.
+_Avoid_: Duplicate, child
+
+**Merge**:
+The action that hides a member inside a lead and deletes nothing.
+_Avoid_: Collapse, delete duplicate
+
+**Release**:
+The action that restores a member to its exact earlier state.
+_Avoid_: Unmerge, split
+
+**Make Lead**:
+The action that swaps a member with its direct lead.
+_Avoid_: Promote, reorder
+
 ## Relationships
 
 - One **GitHub Account** owns one **GitHub CLI Connection**.
@@ -39,4 +71,7 @@ _Avoid_: Feature label, project field
 - One **Filter Set** changes the visible **Assigned Items** without changing the account.
 - An issue may have one **Immediate Parent**.
 - A **Current Sprint** can contain **Assigned Items**.
+- A **Lead** holds zero or more **Members**. A **Member** has one **Lead**.
+- An **Agent** has one **Agent Grant**. An **Agent Grant** can end at any time.
+- An **AGENT Count** of a **Lead** includes the counts of its **Members**.
 

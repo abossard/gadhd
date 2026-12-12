@@ -8,12 +8,43 @@ protocol GraphStoring: Sendable {
     func loadTasks() async throws -> [WorkTask]
     func saveTransition(_ output: AutodoTransitionOutput) async throws
     func saveTransitions(_ outputs: [AutodoTransitionOutput]) async throws
+    func saveAgentTransition(
+        _ output: AutodoTransitionOutput,
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?
+    ) async throws -> GraphEventAppendResult
+    func agentEventExists(
+        agentID: String,
+        idempotencyKey: String
+    ) async throws -> Bool
+    func saveAgentTransitions(
+        _ outputs: [AutodoTransitionOutput],
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?
+    ) async throws -> GraphEventAppendResult
+    func appendAgentEvent(
+        taskID: String,
+        eventType: AgentEventType,
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?,
+        summary: String,
+        at occurredAt: Date
+    ) async throws -> GraphEventAppendResult
     func knownExternalEventIDs(provider: WorkSource) async throws -> Set<String>
     func sessionHistory(forTaskID taskID: String) async throws -> [AutodoLine]
     /// Every line of the tasks, also the lines of a task that `softDeleteTask(id:)` hides.
     func lines(forTaskIDs taskIDs: [String]) async throws -> [AutodoLine]
     func ancestorChain(forTaskID taskID: String) async throws -> [GraphNodeSummary]
     func todayWorkSummary(now: Date) async throws -> WorkTimeSummary
+    func itemCounts() async throws -> [String: ItemCounts]
+    func itemMetadata(forTaskIDs taskIDs: [String]) async throws -> [String: ItemMetadataBundle]
+    func recentAgentEvents(
+        taskID: String,
+        limit: Int
+    ) async throws -> [AgentRecentEvent]
     /// Hides one task from `loadTasks()` and from the daily summary. Its lines and events stay, so `restoreState` can bring it back whole.
     func softDeleteTask(id: String) async throws
     /// Removes one task with its lines and events for good.
@@ -148,7 +179,137 @@ actor SQLiteGraphStore: GraphStoring {
             for output in outputs {
                 try persistOutput(output)
             }
+            let nowTS = Date().timeIntervalSince1970
+            for output in outputs {
+                try persistMergedIntoEdge(for: output.task, nowTS: nowTS)
+            }
         }
+    }
+
+    func appendAgentEvent(
+        taskID: String,
+        eventType: AgentEventType,
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?,
+        summary: String,
+        at occurredAt: Date
+    ) throws -> GraphEventAppendResult {
+        guard try taskProvider(id: taskID) != nil else {
+            throw GraphStoreError.executionFailed("The item does not exist.")
+        }
+        let metadataJSON = try metadata.map { try encodeString($0) }
+        let event = AutodoGraphEventRecord(
+            taskID: taskID,
+            provider: .local,
+            externalEventID: Self.agentExternalEventID(
+                agentID: agentID,
+                idempotencyKey: idempotencyKey
+            ),
+            eventType: eventType.rawValue,
+            actorLogin: nil,
+            actorKind: .system,
+            deepLinkURL: nil,
+            summary: summary,
+            occurredAt: occurredAt,
+            agentID: agentID,
+            metaJSON: metadataJSON
+        )
+        var result = GraphEventAppendResult.duplicate
+        try inTransaction {
+            result = try persistEvent(event, nowTS: Date().timeIntervalSince1970)
+                ? .appended
+                : .duplicate
+        }
+        return result
+    }
+
+    func saveAgentTransition(
+        _ output: AutodoTransitionOutput,
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?
+    ) throws -> GraphEventAppendResult {
+        try saveAgentTransitions(
+            [output],
+            agentID: agentID,
+            idempotencyKey: idempotencyKey,
+            metadata: metadata
+        )
+    }
+
+    func saveAgentTransitions(
+        _ outputs: [AutodoTransitionOutput],
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?
+    ) throws -> GraphEventAppendResult {
+        guard !outputs.isEmpty,
+              let eventOutput = outputs.last(where: { !$0.graphEvents.isEmpty }),
+              let event = eventOutput.graphEvents.last,
+              event.taskID == eventOutput.task.id
+        else {
+            throw GraphStoreError.executionFailed("An agent operation must hold an event.")
+        }
+        let externalEventID = Self.agentExternalEventID(
+            agentID: agentID,
+            idempotencyKey: idempotencyKey
+        )
+        let metadataJSON = try metadata.map { try encodeString($0) }
+        var result = GraphEventAppendResult.duplicate
+        try inTransaction {
+            if try hasExternalEventID(provider: .local, externalEventID: externalEventID) {
+                result = .duplicate
+                return
+            }
+            let attributed = AutodoGraphEventRecord(
+                taskID: event.taskID,
+                provider: .local,
+                externalEventID: externalEventID,
+                eventType: event.eventType,
+                actorLogin: event.actorLogin,
+                actorKind: event.actorKind,
+                deepLinkURL: event.deepLinkURL,
+                summary: event.summary,
+                occurredAt: event.occurredAt,
+                agentID: agentID,
+                metaJSON: metadataJSON ?? event.metaJSON
+            )
+            for output in outputs {
+                let graphEvents = output.graphEvents.map { outputEvent in
+                    guard outputEvent == event else { return outputEvent }
+                    return attributed
+                }
+                try persistOutput(
+                    AutodoTransitionOutput(
+                        task: output.task,
+                        sealedLines: output.sealedLines,
+                        createdLines: output.createdLines,
+                        supersededEdges: output.supersededEdges,
+                        graphEvents: graphEvents
+                    )
+                )
+            }
+            let nowTS = Date().timeIntervalSince1970
+            for output in outputs {
+                try persistMergedIntoEdge(for: output.task, nowTS: nowTS)
+            }
+            result = .appended
+        }
+        return result
+    }
+
+    func agentEventExists(
+        agentID: String,
+        idempotencyKey: String
+    ) throws -> Bool {
+        try hasExternalEventID(
+            provider: .local,
+            externalEventID: Self.agentExternalEventID(
+                agentID: agentID,
+                idempotencyKey: idempotencyKey
+            )
+        )
     }
 
     func knownExternalEventIDs(provider: WorkSource) throws -> Set<String> {
@@ -304,6 +465,132 @@ actor SQLiteGraphStore: GraphStoring {
         )
     }
 
+    func itemCounts() throws -> [String: ItemCounts] {
+        let tasksStmt = try prepare("SELECT id FROM nodes WHERE kind = 'task';")
+        defer { sqlite3_finalize(tasksStmt) }
+
+        var result: [String: ItemCounts] = [:]
+        while sqlite3_step(tasksStmt) == SQLITE_ROW {
+            if let taskID = columnText(tasksStmt, 0) {
+                result[taskID] = .zero
+            }
+        }
+
+        let eventsStmt = try prepare("""
+        SELECT task_id, event_type, agent_id, COUNT(*)
+        FROM events
+        GROUP BY task_id, event_type, agent_id;
+        """)
+        defer { sqlite3_finalize(eventsStmt) }
+
+        while sqlite3_step(eventsStmt) == SQLITE_ROW {
+            guard let taskID = columnText(eventsStmt, 0),
+                  let eventType = columnText(eventsStmt, 1)
+            else {
+                continue
+            }
+            let agentID = columnText(eventsStmt, 2)
+            let count = Int(sqlite3_column_int64(eventsStmt, 3))
+            var addition = ItemCounts.zero
+
+            if agentID != nil {
+                if eventType != AgentEventType.attach.rawValue {
+                    addition = ItemCounts(agent: count)
+                }
+            } else {
+                switch eventType {
+                case "touch_act":
+                    addition = ItemCounts(act: count)
+                case "touch_un_act":
+                    addition = ItemCounts(unAct: count)
+                case "touch_defer":
+                    addition = ItemCounts(defer: count)
+                case "touch_forget":
+                    addition = ItemCounts(forget: count)
+                case "touch_unforget":
+                    addition = ItemCounts(unforget: count)
+                case "touch_done":
+                    addition = ItemCounts(done: count)
+                case "touch_reopen":
+                    addition = ItemCounts(reopen: count)
+                default:
+                    continue
+                }
+            }
+            result[taskID] = (result[taskID] ?? .zero).adding(addition)
+        }
+        return result
+    }
+
+    func itemMetadata(
+        forTaskIDs taskIDs: [String]
+    ) throws -> [String: ItemMetadataBundle] {
+        var result: [String: ItemMetadataBundle] = [:]
+        var seen = Set<String>()
+        for taskID in taskIDs where seen.insert(taskID).inserted {
+            let stmt = try prepare("""
+            SELECT meta_json
+            FROM events
+            WHERE task_id = ? AND meta_json IS NOT NULL
+            ORDER BY occurred_at ASC, seq ASC;
+            """)
+            defer { sqlite3_finalize(stmt) }
+            bindText(taskID, at: 1, to: stmt)
+
+            var bundles: [ItemMetadataBundle] = []
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                guard let json = columnText(stmt, 0),
+                      let bundle = try? decoder.decode(
+                        ItemMetadataBundle.self,
+                        from: Data(json.utf8)
+                      )
+                else {
+                    continue
+                }
+                bundles.append(bundle)
+            }
+            result[taskID] = ItemMetadataBundle.project(bundles)
+        }
+        return result
+    }
+
+    func recentAgentEvents(
+        taskID: String,
+        limit: Int
+    ) throws -> [AgentRecentEvent] {
+        let boundedLimit = max(0, min(limit, 100))
+        guard boundedLimit > 0 else { return [] }
+        let stmt = try prepare("""
+        SELECT event_type, agent_id, summary, occurred_at
+        FROM events
+        WHERE task_id = ? AND agent_id IS NOT NULL
+        ORDER BY occurred_at DESC, seq DESC
+        LIMIT ?;
+        """)
+        defer { sqlite3_finalize(stmt) }
+        bindText(taskID, at: 1, to: stmt)
+        sqlite3_bind_int64(stmt, 2, Int64(boundedLimit))
+
+        var result: [AgentRecentEvent] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let type = columnText(stmt, 0),
+                  let agentID = columnText(stmt, 1),
+                  let summary = columnText(stmt, 2)
+            else {
+                continue
+            }
+            result.append(
+                AgentRecentEvent(
+                    type: type,
+                    agentID: agentID,
+                    summary: summary,
+                    at: Date(timeIntervalSince1970: sqlite3_column_double(stmt, 3))
+                )
+            )
+        }
+        return result
+    }
+
     /// Counts today's explicit user choices (`InteractionLedger`) by kind, without the `touch_` prefix.
     /// A hidden task (`softDeleteTask(id:)`) adds no touch.
     private func touchCounts(from startOfDay: Double, to endOfDay: Double) throws -> [String: Int] {
@@ -312,6 +599,7 @@ actor SQLiteGraphStore: GraphStoring {
         SELECT e.event_type, COUNT(*) FROM events e
         LEFT JOIN nodes t ON t.id = e.task_id AND t.kind = 'task'
         WHERE e.event_type LIKE 'touch\\_%' ESCAPE '\\'
+          AND e.agent_id IS NULL
           AND e.occurred_at >= ? AND e.occurred_at < ?
           AND t.deleted_at IS NULL
         GROUP BY e.event_type;
@@ -401,6 +689,11 @@ actor SQLiteGraphStore: GraphStoring {
                     try markTaskDeleted(id: taskID, at: nowTS)
                 } else {
                     try deleteTaskRows(id: taskID)
+                }
+            }
+            for snapshot in taskSnapshots.values {
+                if let task = snapshot {
+                    try persistMergedIntoEdge(for: task, nowTS: nowTS)
                 }
             }
             // Lines come after tasks, so every line finds its task row. The exact line image keeps the daily rollup right.
@@ -575,6 +868,29 @@ actor SQLiteGraphStore: GraphStoring {
         return WorkSource(rawValue: raw)
     }
 
+    private static func agentExternalEventID(
+        agentID: String,
+        idempotencyKey: String
+    ) -> String {
+        "agent:\(agentID):\(idempotencyKey)"
+    }
+
+    private func hasExternalEventID(
+        provider: WorkSource,
+        externalEventID: String
+    ) throws -> Bool {
+        let stmt = try prepare("""
+        SELECT 1
+        FROM events
+        WHERE provider = ? AND external_event_id = ?
+        LIMIT 1;
+        """)
+        defer { sqlite3_finalize(stmt) }
+        bindText(provider.rawValue, at: 1, to: stmt)
+        bindText(externalEventID, at: 2, to: stmt)
+        return sqlite3_step(stmt) == SQLITE_ROW
+    }
+
     private func persistOutput(_ output: AutodoTransitionOutput) throws {
         let task = output.task
         let nowTS = Date().timeIntervalSince1970
@@ -656,30 +972,73 @@ actor SQLiteGraphStore: GraphStoring {
             try upsertEdge(type: "child_of", fromID: task.id, toID: parentID, createdAt: nowTS)
         }
 
-        // Append immutable events (INSERT OR IGNORE enforces external event idempotency)
+        try persistMergedIntoEdge(for: task, nowTS: nowTS)
+
         for event in output.graphEvents {
+            _ = try persistEvent(event, nowTS: nowTS)
+        }
+    }
+
+    private func persistMergedIntoEdge(for task: WorkTask, nowTS: Double) throws {
+        try executeParameterized(
+            "DELETE FROM edges WHERE edge_type = 'merged_into' AND from_id = ?;",
+            bindings: [.text(task.id)]
+        )
+        if let leadID = task.mergedInto {
+            if try taskProvider(id: leadID) == nil {
+                try upsertNode(
+                    id: leadID,
+                    kind: "merge_stub",
+                    provider: task.source.rawValue,
+                    state: "open",
+                    title: leadID,
+                    webURL: nil,
+                    rankTS: 0,
+                    endedAt: nil,
+                    deferUntil: nil,
+                    payloadJSON: "{}",
+                    createdAt: nowTS,
+                    updatedAt: nowTS
+                )
+            }
             try executeParameterized(
                 """
-                INSERT OR IGNORE INTO events(
-                    task_id, provider, external_event_id, event_type,
-                    actor_login, actor_kind, deeplink_url, summary,
-                    occurred_at, ingested_at
-                ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                INSERT OR IGNORE INTO edges(edge_type, from_id, to_id, created_at)
+                VALUES('merged_into', ?, ?, ?);
                 """,
-                bindings: [
-                    .text(event.taskID),
-                    .text(event.provider.rawValue),
-                    event.externalEventID.map(SQLBinding.text) ?? .null,
-                    .text(event.eventType),
-                    event.actorLogin.map(SQLBinding.text) ?? .null,
-                    .text(event.actorKind.rawValue),
-                    event.deepLinkURL.map { .text($0.absoluteString) } ?? .null,
-                    .text(event.summary),
-                    .double(event.occurredAt.timeIntervalSince1970),
-                    .double(nowTS)
-                ]
+                bindings: [.text(task.id), .text(leadID), .double(nowTS)]
             )
         }
+    }
+
+    private func persistEvent(
+        _ event: AutodoGraphEventRecord,
+        nowTS: Double
+    ) throws -> Bool {
+        try executeParameterized(
+            """
+            INSERT OR IGNORE INTO events(
+                task_id, provider, external_event_id, event_type,
+                actor_login, actor_kind, deeplink_url, summary,
+                occurred_at, ingested_at, agent_id, meta_json
+            ) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            bindings: [
+                .text(event.taskID),
+                .text(event.provider.rawValue),
+                event.externalEventID.map(SQLBinding.text) ?? .null,
+                .text(event.eventType),
+                event.actorLogin.map(SQLBinding.text) ?? .null,
+                .text(event.actorKind.rawValue),
+                event.deepLinkURL.map { .text($0.absoluteString) } ?? .null,
+                .text(event.summary),
+                .double(event.occurredAt.timeIntervalSince1970),
+                .double(nowTS),
+                event.agentID.map(SQLBinding.text) ?? .null,
+                event.metaJSON.map(SQLBinding.text) ?? .null
+            ]
+        )
+        return db.map { sqlite3_changes($0) > 0 } ?? false
     }
 
     private func persistLine(_ line: AutodoLine, provider: WorkSource, nowTS: Double) throws {
@@ -777,6 +1136,11 @@ actor SQLiteGraphStore: GraphStoring {
         ON nodes(kind, deleted_at, rank_ts DESC, id ASC);
     """
 
+    private static let agentEventIndexSQL = """
+    CREATE INDEX IF NOT EXISTS idx_events_task_agent
+        ON events(task_id, agent_id);
+    """
+
     private static let workspaceBindingsSQL = """
     CREATE TABLE IF NOT EXISTS workspace_bindings (
         scope_key     TEXT PRIMARY KEY,
@@ -835,7 +1199,9 @@ actor SQLiteGraphStore: GraphStoring {
         deeplink_url      TEXT,
         summary           TEXT NOT NULL,
         occurred_at       REAL NOT NULL,
-        ingested_at       REAL NOT NULL
+        ingested_at       REAL NOT NULL,
+        agent_id          TEXT,
+        meta_json         TEXT
     );
 
     CREATE UNIQUE INDEX IF NOT EXISTS idx_events_external_unique
@@ -845,9 +1211,11 @@ actor SQLiteGraphStore: GraphStoring {
     CREATE INDEX IF NOT EXISTS idx_events_task_time
         ON events(task_id, occurred_at DESC);
 
+    \(agentEventIndexSQL)
+
     \(workspaceBindingsSQL)
 
-    PRAGMA user_version = 4;
+    PRAGMA user_version = 5;
     """
 
     private static func bootstrap(_ db: OpaquePointer) throws {
@@ -880,6 +1248,11 @@ actor SQLiteGraphStore: GraphStoring {
                 try migrateV3ToV4(db)
             }
         }
+        if currentVersion <= 4 {
+            try inMigrationTransaction(db) {
+                try migrateV4ToV5(db)
+            }
+        }
     }
 
     /// Keeps every v2 row. Rows that Autodo v1 saved as `working` or `waiting` move to `acting` and `deferred`.
@@ -908,6 +1281,20 @@ actor SQLiteGraphStore: GraphStoring {
         \(activeTasksIndexSQL)
 
         PRAGMA user_version = 4;
+        """)
+    }
+
+    private static func migrateV4ToV5(_ db: OpaquePointer) throws {
+        if try !hasColumn(db, table: "events", column: "agent_id") {
+            try execRaw(db, "ALTER TABLE events ADD COLUMN agent_id TEXT;")
+        }
+        if try !hasColumn(db, table: "events", column: "meta_json") {
+            try execRaw(db, "ALTER TABLE events ADD COLUMN meta_json TEXT;")
+        }
+        try execRaw(db, """
+        \(agentEventIndexSQL)
+
+        PRAGMA user_version = 5;
         """)
     }
 

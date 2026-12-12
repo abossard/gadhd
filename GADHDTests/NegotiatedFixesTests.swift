@@ -22,6 +22,63 @@ private actor FailingSaveGraphStore: GraphStoring {
         if shouldFailSaves { throw GraphStoreError.executionFailed("Simulated disk full") }
         try await wrapped.saveTransitions(outputs)
     }
+    func saveAgentTransition(
+        _ output: AutodoTransitionOutput,
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?
+    ) async throws -> GraphEventAppendResult {
+        if shouldFailSaves { throw GraphStoreError.executionFailed("Simulated disk full") }
+        return try await wrapped.saveAgentTransition(
+            output,
+            agentID: agentID,
+            idempotencyKey: idempotencyKey,
+            metadata: metadata
+        )
+    }
+    func saveAgentTransitions(
+        _ outputs: [AutodoTransitionOutput],
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?
+    ) async throws -> GraphEventAppendResult {
+        if shouldFailSaves { throw GraphStoreError.executionFailed("Simulated disk full") }
+        return try await wrapped.saveAgentTransitions(
+            outputs,
+            agentID: agentID,
+            idempotencyKey: idempotencyKey,
+            metadata: metadata
+        )
+    }
+    func appendAgentEvent(
+        taskID: String,
+        eventType: AgentEventType,
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?,
+        summary: String,
+        at occurredAt: Date
+    ) async throws -> GraphEventAppendResult {
+        if shouldFailSaves { throw GraphStoreError.executionFailed("Simulated disk full") }
+        return try await wrapped.appendAgentEvent(
+            taskID: taskID,
+            eventType: eventType,
+            agentID: agentID,
+            idempotencyKey: idempotencyKey,
+            metadata: metadata,
+            summary: summary,
+            at: occurredAt
+        )
+    }
+    func agentEventExists(
+        agentID: String,
+        idempotencyKey: String
+    ) async throws -> Bool {
+        try await wrapped.agentEventExists(
+            agentID: agentID,
+            idempotencyKey: idempotencyKey
+        )
+    }
     func restoreState(
         taskSnapshots: [String: WorkTask?],
         lineSnapshots: [AutodoLine],
@@ -40,6 +97,16 @@ private actor FailingSaveGraphStore: GraphStoring {
     func lines(forTaskIDs taskIDs: [String]) async throws -> [AutodoLine] { try await wrapped.lines(forTaskIDs: taskIDs) }
     func ancestorChain(forTaskID taskID: String) async throws -> [GraphNodeSummary] { try await wrapped.ancestorChain(forTaskID: taskID) }
     func todayWorkSummary(now: Date) async throws -> WorkTimeSummary { try await wrapped.todayWorkSummary(now: now) }
+    func itemCounts() async throws -> [String: ItemCounts] { try await wrapped.itemCounts() }
+    func itemMetadata(forTaskIDs taskIDs: [String]) async throws -> [String: ItemMetadataBundle] {
+        try await wrapped.itemMetadata(forTaskIDs: taskIDs)
+    }
+    func recentAgentEvents(
+        taskID: String,
+        limit: Int
+    ) async throws -> [AgentRecentEvent] {
+        try await wrapped.recentAgentEvents(taskID: taskID, limit: limit)
+    }
     func loadWorkspaceBinding(taskID: String, repositoryKey: String?) async throws -> WorkspaceBinding? {
         try await wrapped.loadWorkspaceBinding(taskID: taskID, repositoryKey: repositoryKey)
     }
@@ -90,6 +157,60 @@ private actor PausingSaveGraphStore: GraphStoring {
         }
         try await wrapped.saveTransitions(outputs)
     }
+    func saveAgentTransition(
+        _ output: AutodoTransitionOutput,
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?
+    ) async throws -> GraphEventAppendResult {
+        try await wrapped.saveAgentTransition(
+            output,
+            agentID: agentID,
+            idempotencyKey: idempotencyKey,
+            metadata: metadata
+        )
+    }
+    func saveAgentTransitions(
+        _ outputs: [AutodoTransitionOutput],
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?
+    ) async throws -> GraphEventAppendResult {
+        try await wrapped.saveAgentTransitions(
+            outputs,
+            agentID: agentID,
+            idempotencyKey: idempotencyKey,
+            metadata: metadata
+        )
+    }
+    func appendAgentEvent(
+        taskID: String,
+        eventType: AgentEventType,
+        agentID: String,
+        idempotencyKey: String,
+        metadata: ItemMetadataBundle?,
+        summary: String,
+        at occurredAt: Date
+    ) async throws -> GraphEventAppendResult {
+        try await wrapped.appendAgentEvent(
+            taskID: taskID,
+            eventType: eventType,
+            agentID: agentID,
+            idempotencyKey: idempotencyKey,
+            metadata: metadata,
+            summary: summary,
+            at: occurredAt
+        )
+    }
+    func agentEventExists(
+        agentID: String,
+        idempotencyKey: String
+    ) async throws -> Bool {
+        try await wrapped.agentEventExists(
+            agentID: agentID,
+            idempotencyKey: idempotencyKey
+        )
+    }
     func restoreState(
         taskSnapshots: [String: WorkTask?],
         lineSnapshots: [AutodoLine],
@@ -108,6 +229,16 @@ private actor PausingSaveGraphStore: GraphStoring {
     func lines(forTaskIDs taskIDs: [String]) async throws -> [AutodoLine] { try await wrapped.lines(forTaskIDs: taskIDs) }
     func ancestorChain(forTaskID taskID: String) async throws -> [GraphNodeSummary] { try await wrapped.ancestorChain(forTaskID: taskID) }
     func todayWorkSummary(now: Date) async throws -> WorkTimeSummary { try await wrapped.todayWorkSummary(now: now) }
+    func itemCounts() async throws -> [String: ItemCounts] { try await wrapped.itemCounts() }
+    func itemMetadata(forTaskIDs taskIDs: [String]) async throws -> [String: ItemMetadataBundle] {
+        try await wrapped.itemMetadata(forTaskIDs: taskIDs)
+    }
+    func recentAgentEvents(
+        taskID: String,
+        limit: Int
+    ) async throws -> [AgentRecentEvent] {
+        try await wrapped.recentAgentEvents(taskID: taskID, limit: limit)
+    }
     func loadWorkspaceBinding(taskID: String, repositoryKey: String?) async throws -> WorkspaceBinding? {
         try await wrapped.loadWorkspaceBinding(taskID: taskID, repositoryKey: repositoryKey)
     }

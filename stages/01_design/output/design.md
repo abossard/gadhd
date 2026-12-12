@@ -69,3 +69,34 @@ A click while the native window exists restores and focuses that window.
 Both modes keep one hosting controller, including the current draft and filters.
 Task state, providers, storage, and the Settings scene remain unchanged.
 
+## Agents and merge
+
+The user confirmed these goals on 2026-12-12 and chose the decisions in the research memo.
+The IDs in this section are FR17 to FR21 and DP17 to DP21 in `_shared/requirements.md`.
+
+| FR | DP20 Merge forest | DP21 Agent scopes | DP17 Agent gateway | DP18 Item metadata ledger | DP19 Action counts |
+|---|---|---|---|---|---|
+| FR20 | X | 0 | 0 | 0 | 0 |
+| FR21 | 0 | X | 0 | 0 | 0 |
+| FR17 | 0 | X | X | 0 | 0 |
+| FR18 | 0 | 0 | X | X | 0 |
+| FR19 | X | 0 | 0 | X | X |
+
+Class: decoupled. The matrix tool gives the sequence DP20 and DP21, DP17, DP18, DP19.
+
+Decisions:
+
+- One agent event names one item. An agent that works on many items sends many events.
+- The button shows an AGENT count. It counts agent work records and operations that an agent ran for the user.
+- ACT, DEFER, and the other touch counts stay user-only.
+- An agent can run every app operation, if the user gave its grant the scope group.
+- Scope groups are `read`, `meta`, `work`, `lifecycle`, `merge`, and `undo`.
+- A new token has the groups that the user selects. The default selection is `read`, `meta`, and `work`.
+- The server holds an agent action in the app when the user chose "confirm in app" for its group.
+- A merge stores `mergedInto` on the member. The lead is the root. A member never leaves the store.
+- Merge, release, and make lead are undo steps. Counts have no time limit.
+- The server speaks the Model Context Protocol over loopback HTTP and never writes to GitHub or Azure DevOps.
+- Model Context Protocol Apps stay out of this slice. A skill file and the server instructions guide agents.
+
+Build order: pure merge forest and scope calculations, store schema 5, app commands with agent actors, MCP endpoint, merge presentation and Settings.
+

@@ -13,6 +13,9 @@ The API starts at launch when the saved setting `localAPIEnabled` is on.
 The default setting is on, with port `48120`.
 A launch option starts the API on another port for one run.
 
+The same loopback server exposes authenticated MCP tools.
+See [GADHD MCP server](mcp.md) for the endpoint, scopes, tools, and connection examples.
+
 | Launch option | Environment variable | Effect |
 |---|---|---|
 | `--api-port <port>` | `GADHD_API_PORT` | Starts the API on this port. Port `0` picks a free port. This option wins over the saved port. |
@@ -107,7 +110,8 @@ If GADHD cannot save the signals, the response is `500` with `{"error": "..."}`.
 
 - The body limit is 1 MB. A larger body returns `413`.
 - A request body needs a `Content-Length` header. A chunked body returns `501`.
-- The API has no sign-in. Any program on this Mac can send signals.
+- The `/v1/signals` and `/v1/events` routes have no sign-in. Any program on this Mac can send signals.
+- The `/mcp` route requires a bearer token.
 - A browser adds an `Origin` header to a cross-site request. The API rejects such a `POST` with `403`, so a web page cannot send signals.
 - The API accepts only a loopback `Host` header: `127.0.0.1` or `localhost`, with no port or with the API port. A missing, foreign, or repeated `Host` header returns `403`. This stops DNS rebinding, where a web page reads the API through its own host name.
 - `curl`, Shortcuts, Python, and `URLSession` send no `Origin` header and a loopback `Host` header. They work as before.

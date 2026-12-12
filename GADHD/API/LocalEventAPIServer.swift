@@ -274,7 +274,9 @@ final class LocalEventAPIServer: Sendable {
 
 enum LocalAPIStatus: Int, Sendable {
     case ok = 200
+    case accepted = 202
     case badRequest = 400
+    case unauthorized = 401
     case forbidden = 403
     case notFound = 404
     case methodNotAllowed = 405
@@ -287,8 +289,12 @@ enum LocalAPIStatus: Int, Sendable {
         switch self {
         case .ok:
             return "OK"
+        case .accepted:
+            return "Accepted"
         case .badRequest:
             return "Bad Request"
+        case .unauthorized:
+            return "Unauthorized"
         case .forbidden:
             return "Forbidden"
         case .notFound:
@@ -322,31 +328,62 @@ struct LocalAPIResponse: Equatable, Sendable {
     let status: LocalAPIStatus
     let body: Data
     let allow: String?
+    let contentType: String
+    let additionalHeaders: [String: String]
 
-    init(status: LocalAPIStatus, body: Data, allow: String? = nil) {
+    init(
+        status: LocalAPIStatus,
+        body: Data,
+        allow: String? = nil,
+        contentType: String = "application/json",
+        additionalHeaders: [String: String] = [:]
+    ) {
         self.status = status
         self.body = body
         self.allow = allow
+        self.contentType = contentType
+        self.additionalHeaders = additionalHeaders
     }
 
-    static func json(_ value: some Encodable, status: LocalAPIStatus = .ok) -> LocalAPIResponse {
+    static func json(
+        _ value: some Encodable,
+        status: LocalAPIStatus = .ok,
+        contentType: String = "application/json"
+    ) -> LocalAPIResponse {
         guard let body = encode(value) else {
             return error(.internalServerError, "Cannot encode the response.")
         }
-        return LocalAPIResponse(status: status, body: body)
+        return LocalAPIResponse(
+            status: status,
+            body: body,
+            contentType: contentType
+        )
     }
 
-    static func error(_ status: LocalAPIStatus, _ message: String, allow: String? = nil) -> LocalAPIResponse {
+    static func error(
+        _ status: LocalAPIStatus,
+        _ message: String,
+        allow: String? = nil,
+        additionalHeaders: [String: String] = [:]
+    ) -> LocalAPIResponse {
         let body = encode(ErrorBody(error: message)) ?? Data(#"{"error":"Request failed."}"#.utf8)
-        return LocalAPIResponse(status: status, body: body, allow: allow)
+        return LocalAPIResponse(
+            status: status,
+            body: body,
+            allow: allow,
+            additionalHeaders: additionalHeaders
+        )
     }
 
     func serialized() -> Data {
         var head = "HTTP/1.1 \(status.rawValue) \(status.reason)\r\n"
-        head += "Content-Type: application/json; charset=utf-8\r\n"
+        head += "Content-Type: \(contentType)\r\n"
         head += "Content-Length: \(body.count)\r\n"
         if let allow {
             head += "Allow: \(allow)\r\n"
+        }
+        for (name, value) in additionalHeaders.sorted(by: { $0.key < $1.key }) {
+            head += "\(name): \(value)\r\n"
         }
         head += "Connection: close\r\n\r\n"
         return Data(head.utf8) + body
@@ -538,6 +575,32 @@ enum LocalEventAPIRouter {
         }
 
         switch request.path {
+        case "/mcp":
+            guard request.method == "POST" else { return methodNotAllowed("POST") }
+            guard let token = MCPRequestHandler.bearerToken(
+                from: request.headers["authorization"]
+            ) else {
+                return MCPRequestHandler.unauthorized
+            }
+            guard let mcpPort = handler as? any MCPAgentPort else {
+                return .error(.internalServerError, "The MCP service is not available.")
+            }
+            return await MCPRequestHandler(port: mcpPort).response(
+                for: request.body,
+                bearerToken: token,
+                protocolVersionHeader: request.headers["mcp-protocol-version"],
+                methodHeader: request.headers["mcp-method"],
+                nameHeader: request.headers["mcp-name"]
+            )
+
+        case "/mcp/server-card":
+            guard request.method == "GET" else { return methodNotAllowed("GET") }
+            return MCPRequestHandler.serverCard(
+                host: request.headers["host"] ?? "127.0.0.1",
+                port: port,
+                context: .bundled()
+            )
+
         case "/v1/health":
             guard request.method == "GET" else { return methodNotAllowed("GET") }
             let snapshot = await handler.apiSnapshot()
@@ -565,7 +628,10 @@ enum LocalEventAPIRouter {
             return await ingest(request.body, handler: handler, now: now)
 
         default:
-            return .error(.notFound, "Unknown path. Use /v1/health, /v1/tasks, or /v1/signals.")
+            return .error(
+                .notFound,
+                "Unknown path. Use /mcp, /v1/health, /v1/tasks, or /v1/signals."
+            )
         }
     }
 
@@ -578,8 +644,7 @@ enum LocalEventAPIRouter {
     }
 
     private static func hasOrigin(_ request: LocalAPIRequest) -> Bool {
-        guard let origin = request.headers["origin"] else { return false }
-        return !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        request.headers["origin"] != nil
     }
 
     private static func methodNotAllowed(_ allowed: String) -> LocalAPIResponse {

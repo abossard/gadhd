@@ -5,6 +5,7 @@ enum SettingsTabID: String, CaseIterable, Identifiable, Hashable {
     case general
     case github
     case azureDevOps
+    case agents
     case automation
 
     var id: Self { self }
@@ -14,6 +15,7 @@ enum SettingsTabID: String, CaseIterable, Identifiable, Hashable {
         case .general: return "General"
         case .github: return "GitHub"
         case .azureDevOps: return "Azure DevOps"
+        case .agents: return "Agents"
         case .automation: return "Automation"
         }
     }
@@ -23,10 +25,17 @@ struct SettingsView: View {
     let model: GADHDAppModel
     @State private var selectedTab: SettingsTabID
 
-    init(model: GADHDAppModel, initialTab: SettingsTabID = .general) {
+    init(
+        model: GADHDAppModel,
+        initialTab: SettingsTabID = .general,
+        initialAgentToken: String? = nil
+    ) {
         self.model = model
         self._selectedTab = State(initialValue: initialTab)
+        self.initialAgentToken = initialAgentToken
     }
+
+    private let initialAgentToken: String?
 
     private var typeScale: GADHDTypeScale {
         GADHDTypeScale(preference: model.manifest.preferences.textSize)
@@ -56,6 +65,11 @@ struct SettingsView: View {
                     GitHubSettingsTab(model: model)
                 case .azureDevOps:
                     AzureDevOpsSettingsTab(model: model)
+                case .agents:
+                    AgentsSettingsTab(
+                        model: model,
+                        initialMintedToken: initialAgentToken
+                    )
                 case .automation:
                     AutomationSettingsTab(model: model)
                 }
@@ -845,7 +859,7 @@ private struct AutomationSettingsTab: View {
 }
 
 /// Copies text and shows `Copied` for two seconds.
-private struct CopyButton: View {
+struct CopyButton: View {
     let title: String
     let text: String
 

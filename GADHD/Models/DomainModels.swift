@@ -465,6 +465,7 @@ struct WorkTask: Codable, Hashable, Identifiable, Sendable {
     var people: [String]
     var issueType: String?
     var parent: ParentIssueReference?
+    var mergedInto: String?
     var lifecycle: AutodoLifecycleState
     var currentLine: AutodoLine?
     var totalWorkSeconds: TimeInterval
@@ -508,6 +509,7 @@ struct WorkTask: Codable, Hashable, Identifiable, Sendable {
         people: [String],
         issueType: String? = nil,
         parent: ParentIssueReference? = nil,
+        mergedInto: String? = nil,
         lifecycle: AutodoLifecycleState,
         currentLine: AutodoLine? = nil,
         totalWorkSeconds: TimeInterval,
@@ -544,6 +546,7 @@ struct WorkTask: Codable, Hashable, Identifiable, Sendable {
         self.people = people
         self.issueType = issueType
         self.parent = parent
+        self.mergedInto = mergedInto
         self.lifecycle = lifecycle
         self.currentLine = currentLine
         self.totalWorkSeconds = totalWorkSeconds
@@ -590,7 +593,7 @@ extension WorkTask {
     private enum CodingKeys: String, CodingKey {
         case id, source, sourceID, kind, remoteState, number, title, url
         case repository, organization, project, repositoryOwnerKind, roles
-        case reviewStatus, labels, people, issueType, parent, lifecycle
+        case reviewStatus, labels, people, issueType, parent, mergedInto, lifecycle
         case currentLine, totalWorkSeconds, sessionCount, attention
         case latestActivity, remoteUpdatedAt, hydratedRemoteUpdatedAt
         case createdAt, rankTimestamp, headerFingerprint, deferUntil
@@ -619,6 +622,7 @@ extension WorkTask {
         people = try container.decode([String].self, forKey: .people)
         issueType = try container.decodeIfPresent(String.self, forKey: .issueType)
         parent = try container.decodeIfPresent(ParentIssueReference.self, forKey: .parent)
+        mergedInto = try container.decodeIfPresent(String.self, forKey: .mergedInto)
         lifecycle = try container.decode(AutodoLifecycleState.self, forKey: .lifecycle)
         currentLine = try container.decodeIfPresent(AutodoLine.self, forKey: .currentLine)
         totalWorkSeconds = try container.decode(TimeInterval.self, forKey: .totalWorkSeconds)
@@ -1436,6 +1440,8 @@ struct AppManifest: Codable, Equatable, Sendable {
     var adoOrgLastSyncAt: [String: Date]
     /// Dedicated DP5 tracking which source scopes (`github:<id>`, `ado:<orgID>`) have completed initial baseline seeding.
     var baselineSeededScopes: Set<String>
+    var agents: [AgentGrant]
+    var dismissedMergeSuggestions: [String]
 
     static let initial = AppManifest(
         version: currentVersion,
@@ -1446,7 +1452,9 @@ struct AppManifest: Codable, Equatable, Sendable {
         pinnedItemIDs: [],
         githubLastSyncAt: nil,
         adoOrgLastSyncAt: [:],
-        baselineSeededScopes: []
+        baselineSeededScopes: [],
+        agents: [],
+        dismissedMergeSuggestions: []
     )
 
     static func githubBaselineScope(accountID: String) -> String {
@@ -1467,6 +1475,8 @@ struct AppManifest: Codable, Equatable, Sendable {
         case githubLastSyncAt
         case adoOrgLastSyncAt
         case baselineSeededScopes
+        case agents
+        case dismissedMergeSuggestions
         // Legacy keys
         case adoLastSyncAt
         case account
@@ -1486,7 +1496,9 @@ struct AppManifest: Codable, Equatable, Sendable {
         pinnedItemIDs: [String] = [],
         githubLastSyncAt: Date? = nil,
         adoOrgLastSyncAt: [String: Date] = [:],
-        baselineSeededScopes: Set<String> = []
+        baselineSeededScopes: Set<String> = [],
+        agents: [AgentGrant] = [],
+        dismissedMergeSuggestions: [String] = []
     ) {
         self.version = version
         self.githubAccount = githubAccount
@@ -1497,6 +1509,8 @@ struct AppManifest: Codable, Equatable, Sendable {
         self.githubLastSyncAt = githubLastSyncAt
         self.adoOrgLastSyncAt = adoOrgLastSyncAt
         self.baselineSeededScopes = baselineSeededScopes
+        self.agents = agents
+        self.dismissedMergeSuggestions = Array(Set(dismissedMergeSuggestions)).sorted()
     }
 
     init(from decoder: Decoder) throws {
@@ -1520,6 +1534,12 @@ struct AppManifest: Codable, Equatable, Sendable {
                 adoOrgLastSyncAt = [:]
             }
             baselineSeededScopes = try container.decodeIfPresent(Set<String>.self, forKey: .baselineSeededScopes) ?? []
+            agents = try container.decodeIfPresent([AgentGrant].self, forKey: .agents) ?? []
+            dismissedMergeSuggestions = Array(
+                Set(
+                    try container.decodeIfPresent([String].self, forKey: .dismissedMergeSuggestions) ?? []
+                )
+            ).sorted()
             return
         }
 
@@ -1535,6 +1555,8 @@ struct AppManifest: Codable, Equatable, Sendable {
             adoOrgLastSyncAt = [:]
             // Leave empty so migrating from v2 JSON cache into fresh graph.sqlite seeds quietly without surge flood
             baselineSeededScopes = []
+            agents = []
+            dismissedMergeSuggestions = []
             return
         }
 
@@ -1554,6 +1576,8 @@ struct AppManifest: Codable, Equatable, Sendable {
         githubLastSyncAt = nil
         adoOrgLastSyncAt = [:]
         baselineSeededScopes = []
+        agents = []
+        dismissedMergeSuggestions = []
     }
 
     func encode(to encoder: Encoder) throws {
@@ -1567,6 +1591,8 @@ struct AppManifest: Codable, Equatable, Sendable {
         try container.encodeIfPresent(githubLastSyncAt, forKey: .githubLastSyncAt)
         try container.encode(adoOrgLastSyncAt, forKey: .adoOrgLastSyncAt)
         try container.encode(baselineSeededScopes, forKey: .baselineSeededScopes)
+        try container.encode(agents, forKey: .agents)
+        try container.encode(Array(Set(dismissedMergeSuggestions)).sorted(), forKey: .dismissedMergeSuggestions)
     }
 }
 
