@@ -1,9 +1,12 @@
 # GADHD
 
-Work in small steps without clearing your whole backlog.
-GADHD is a native menu-bar app for macOS 26.
-It gathers GitHub issues, GitHub pull requests, Azure DevOps pull requests, and personal ideas in one calm list.
-AutoDo keeps active work, new human activity, and recent work at the top.
+![See your assigned work and choose one item. Active work, human replies, and recent work appear above untouched items.](docs/assets/banner.svg)
+
+[Get started](#quick-start) · [Small manual](docs/manual.md) · [Design](#four-part-design)
+
+GADHD shows your GitHub issues, GitHub pull requests, Azure DevOps pull requests, and personal ideas in one native macOS 26 app.
+AutoDo shows active work first.
+It puts new human activity and recent work above older items.
 
 ## How AutoDo works
 
@@ -34,46 +37,41 @@ flowchart LR
     class LIST surface;
 ```
 
-- **`ACT`:** Start one item now. When you select `ACT` on a new item, GADHD pauses the previous item and keeps it near the top.
-- **`DEFER`:** Set an item aside for later. It returns when the delay ends, or sooner when a person replies or changes the item.
-- **`FORGET`:** Hide an item silently. Remote comments, status updates, and reopened items stay quiet until you restore the item.
-- **Calm progress:** Finish an item with `DONE`, or undo and redo your last 100 actions. GADHD records every choice as equal progress, with no overdue badges or red counters.
-- **Quiet imports and local search:** Initial imports stay quiet so older comments do not move items to the top. Rich GitHub-style filters accept phrases, exclusions, and field qualifiers without remote requests.
-- **More sources:** You can add polling adapters for other sources without changes to core behavior or item buttons.
+| Action | Result |
+|---|---|
+| **ACT** | Make this item active. The previous item stays near the top. |
+| **DEFER** | Hide this item until its return time. Human activity can return it sooner. |
+| **FORGET** | Hide this item until you restore it. |
+
+The first import does not mark old comments as new activity.
+Filters use cached items and make no remote requests.
+You can add a polling adapter without changing core behavior or item buttons.
+The [small manual](docs/manual.md) covers daily use, keyboard controls, and the native window.
 
 ## Four-part design
 
-This table shows four parts of the design: providers, large collections, local filters, and attention.
-It is not the full 16-requirement matrix.
+![Four-part design matrix. Source intake affects all four goals. Fetching affects collection size, filtering, and attention. Filters affect filtering and attention. Attention order affects only attention.](docs/assets/design-matrix.svg)
+
+This diagram shows four goals.
+
+<details>
+<summary>Read the matrix as a table</summary>
 
 | What the app must do | Source intake | Fetch schedule | Local filters | Attention order |
 |---|:---:|:---:|:---:|:---:|
 | **Add new providers** | ● | · | · | · |
 | **Read large collections** | ● | ● | · | · |
 | **Filter cached work** | ● | ● | ● | · |
-| **Return relevant work to attention** | ● | ● | ● | ● |
+| **Show active work and recent activity** | ● | ● | ● | ● |
 
 A filled `●` mark means that this part can change the result in that row.
 A `·` mark means that this part does not change that result.
 Read the columns from left to right.
 A change to a later part does not change an earlier goal.
 
-```mermaid
-flowchart LR
-    S1["1. Source intake"] --> S2["2. Fetch schedule"] --> S3["3. Local filters"] --> S4["4. Attention order"]
+</details>
 
-    classDef step1 fill:#0F2942,stroke:#38BDF8,stroke-width:1.5px,color:#F8FAFC;
-    classDef step2 fill:#162A52,stroke:#60A5FA,stroke-width:1.5px,color:#F8FAFC;
-    classDef step3 fill:#232056,stroke:#818CF8,stroke-width:1.5px,color:#F8FAFC;
-    classDef step4 fill:#2E1A59,stroke:#A78BFA,stroke-width:2px,color:#F8FAFC;
-
-    class S1 step1;
-    class S2 step2;
-    class S3 step3;
-    class S4 step4;
-```
-
-Read the [full design matrix for all 16 requirements](_shared/requirements.md).
+The [full design](_shared/requirements.md) includes the 16-requirement matrix.
 
 ## Quick start
 
@@ -104,7 +102,7 @@ GADHD updates when you refresh and does not run in real time.
 Each GitHub search stops at 1,000 results.
 GADHD does not fetch all older GitHub comments.
 Azure DevOps queries also have page limits and comment limits.
-When a snapshot is incomplete, GADHD keeps existing items instead of removing them.
+GADHD keeps existing items when a refresh returns incomplete data.
 
 GADHD is a tool for organizing work.
 It does not diagnose, treat, or improve ADHD.
